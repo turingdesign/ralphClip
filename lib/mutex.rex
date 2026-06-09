@@ -20,11 +20,28 @@
 /* Returns pipe-delimited ticket string or '' if nothing available.    */
 /*--------------------------------------------------------------------*/
 ::METHOD claimTicket GUARDED
-   USE ARG agentName, projCode
+   USE ARG agentName, projCode, resource
+   IF ARG(3, 'O') THEN resource = ''
+
    ticket = .FossilHelper~ticketNext(agentName, projCode)
    IF ticket = '' THEN RETURN ''
    PARSE VAR ticket ticketId '|' .
-   CALL .FossilHelper~ticketChange STRIP(ticketId), 'status=in-progress'
+   ticketId = STRIP(ticketId)
+
+   /* R2: exclusive-resource serialisation. If this agent's work needs a   */
+   /* scarce physical resource (e.g. the single printer), refuse to claim  */
+   /* while another ticket is actively holding it (in-progress or          */
+   /* in-flight). The check+claim happens inside this GUARDED method so it  */
+   /* is atomic against the other worker threads in THIS run; cross-run     */
+   /* serialisation is provided by bin/ralphclip-run.sh (flock).            */
+   IF resource \= '' THEN DO
+      holder = .FossilHelper~resourceHeldBy(resource)
+      IF holder \= '' THEN RETURN ''   /* busy — leave ticket open */
+      CALL .FossilHelper~ticketChange ticketId, 'status=in-progress resource='resource
+   END
+   ELSE
+      CALL .FossilHelper~ticketChange ticketId, 'status=in-progress'
+
    RETURN ticket
 
 /*--------------------------------------------------------------------*/

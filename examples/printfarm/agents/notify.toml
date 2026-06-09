@@ -1,0 +1,9 @@
+role = "Notifier"
+runtime = "script"
+script = "scripts/notify.sh"
+budget_usd = 0.00
+trigger = "after:printer-dispatch"
+projects = ["prints"]
+
+# Sends exactly ONE email per job (R1 guard on key "<ticket>:notify"),
+# reading the job outcome to phrase success vs failure.

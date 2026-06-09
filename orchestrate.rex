@@ -15,7 +15,7 @@ SIGNAL ON HALT   NAME cleanup
 SIGNAL ON ERROR  NAME errorHandler
 SIGNAL ON SYNTAX NAME syntaxHandler
 
-RALPHCLIP_VERSION = '2.1.0'
+RALPHCLIP_VERSION = '2.2.0'
 
 /* Resolve paths */
 PARSE SOURCE . . sourceFile
@@ -27,6 +27,7 @@ CALL (ralphclipHome'/lib/fossil.rex')
 CALL (ralphclipHome'/lib/trace.rex')
 CALL (ralphclipHome'/lib/handoff.rex')
 CALL (ralphclipHome'/lib/parked.rex')
+CALL (ralphclipHome'/lib/actuation.rex')
 CALL (ralphclipHome'/lib/escalation.rex')
 CALL (ralphclipHome'/lib/mutex.rex')
 CALL (ralphclipHome'/lib/worker.rex')
@@ -226,7 +227,21 @@ END
 /*--------------------------------------------------------------------*/
 /* Create required directories                                         */
 /*--------------------------------------------------------------------*/
-ADDRESS SYSTEM 'mkdir -p parked_tasks handoffs traces escalations debug/mcp_dry_run'
+ADDRESS SYSTEM 'mkdir -p parked_tasks handoffs traces escalations debug/mcp_dry_run actuations'
+
+/*--------------------------------------------------------------------*/
+/* R1: anchor the actuation ledger at an ABSOLUTE path and export it so */
+/* child actuator scripts (bash/rexx) write to the same ledger as the  */
+/* orchestrator. The dir lives inside the Fossil checkout so the        */
+/* existing addremove/commit calls make the markers durable.           */
+/*--------------------------------------------------------------------*/
+ADDRESS SYSTEM 'pwd' WITH OUTPUT STEM pwd.
+workspaceDir = ''
+IF pwd.0 > 0 THEN workspaceDir = STRIP(pwd.1)
+IF workspaceDir = '' THEN workspaceDir = '.'
+ledgerDir = workspaceDir'/actuations'
+CALL VALUE 'RALPHCLIP_LEDGER', ledgerDir, 'ENVIRONMENT'
+CALL VALUE 'RALPHCLIP_HOME', ralphclipHome, 'ENVIRONMENT'
 
 /*--------------------------------------------------------------------*/
 /* Process pending human escalation responses                          */
@@ -243,6 +258,27 @@ IF escalResponses~items > 0 THEN DO
    SAY '[escalation] Done.'
    SAY ''
 END
+
+/*--------------------------------------------------------------------*/
+/* R4: Startup sweep for stale in-progress tickets.                     */
+/* At startup no run is active (we hold the flock from ralphclip-run),  */
+/* so any in-progress ticket is an orphan from a previous run that      */
+/* died. Use the actuation ledger to recover it SAFELY:                 */
+/*   - already actuated (side-effect fired) -> move to in-flight so the */
+/*     reconcile phase confirms against external reality (never re-fire)*/
+/*   - not actuated -> safe to reopen for a fresh attempt.              */
+/*--------------------------------------------------------------------*/
+IF \dryRun THEN CALL runStartupSweep
+
+/*--------------------------------------------------------------------*/
+/* R3: Reconcile phase. Advance every in-flight ticket by asking its    */
+/* dispatching agent's reconcile_script what the external system        */
+/* ACTUALLY reports now (level-triggered, not edge), and apply the      */
+/* watchdog (expected_by) so a lost signal escalates instead of         */
+/* stalling silently. Recovers both the crash-mid-print and the         */
+/* dropped-channel cases.                                               */
+/*--------------------------------------------------------------------*/
+IF \dryRun THEN CALL runReconcilePhase runId, notifyFile
 
 /*--------------------------------------------------------------------*/
 /* Company budget gate                                                 */
@@ -400,6 +436,8 @@ DO p = 1 TO projectSections~items
       candidate['adapterRuntimes'] = adapterRuntimes
       candidate['fallbackModel']   = .TomlParser~get(ac, 'fallback_model', '')
       candidate['skipPermissions'] = .TomlParser~get(ac, 'skip_permissions', 0)
+      candidate['resource']        = .TomlParser~get(ac, 'resource', '')
+      candidate['maxRuntimeSecs']  = .TomlParser~get(ac, 'max_runtime_seconds', 3600)
 
       scheduler~addCandidate(candidate)
    END /* candidate discovery */
@@ -426,7 +464,7 @@ DO p = 1 TO projectSections~items
          c = wave[wc]
          agentName = c['agentName']
 
-         ticket = mutex~claimTicket(agentName, projCode)
+         ticket = mutex~claimTicket(agentName, projCode, c['resource'])
          IF ticket = '' THEN ITERATE
 
          PARSE VAR ticket ticketId '|' ticketTitle '|' goalChain '|' deps '|' gateType
@@ -505,6 +543,8 @@ DO p = 1 TO projectSections~items
          taskSpec['maxIterations']   = maxIterations
          taskSpec['runDir']          = runDir
          taskSpec['agentConfig']     = c['agentConfig']
+         taskSpec['maxRuntimeSecs']  = c['maxRuntimeSecs']
+         taskSpec['resource']        = c['resource']
 
          dispatchQueue~append(taskSpec)
       END /* wave plan */
@@ -556,9 +596,30 @@ DO p = 1 TO projectSections~items
          attemptLog   = outcome['attemptLog']
          taskSafeName = outcome['taskSafeName']
          adapterUsed  = outcome['adapterUsed']
+         inflight     = outcome['inflight']
+         IF inflight = .nil THEN inflight = .false
+         maxRuntimeSecs = taskSpec['maxRuntimeSecs']
          companySpent = companySpent + outcome['totalCost']
 
+         /* R3: DISPATCHED & AWAITING — park in durable in-flight state.    */
+         /* Do NOT run gates, do NOT close, KEEP the resource held; set a   */
+         /* watchdog deadline. The reconcile phase will resolve it.         */
+         IF inflight = .true THEN DO
+            nowEpoch = .FossilHelper~epochNow()
+            IF \DATATYPE(maxRuntimeSecs, 'W') THEN maxRuntimeSecs = 3600
+            expectedBy = nowEpoch + maxRuntimeSecs
+            CALL applyProvenance ticketId, lastResult['output']
+            mutex~ticketChange(ticketId, 'status=in-flight expected_by='expectedBy)
+            mutex~commitWithTag('[in-flight] task:'ticketTitle 'run:'runId, -
+               'inflight:'taskSafeName)
+            CALL logGov 'IN-FLIGHT', projCode, -
+               agentName '→ "'ticketTitle'" (awaiting; expected_by='expectedBy')'
+            SAY '['agentName'] In-flight; reconcile phase will confirm completion.'
+            ITERATE
+         END
+
          IF completed THEN DO
+            CALL applyProvenance ticketId, lastResult['output']
             IF ticketType = 'epic' THEN DO
                sc = createStoriesFromOutput(lastResult['output'], projCode, goalChain)
                IF sc > 0 THEN SAY '['agentName'] Created' sc 'stories'
@@ -1010,6 +1071,213 @@ resetEscalation: PROCEDURE
    PARSE ARG agentName
    failFile = 'runs/.failures-'agentName
    IF SysFileExists(failFile) THEN CALL SysFileDelete failFile
+   RETURN
+
+/*--------------------------------------------------------------------*/
+/* applyProvenance — stamp provenance fields emitted by an actuator    */
+/* (R5). Scans output for lines:  RALPHCLIP_PROVENANCE: key=value      */
+/* Whitelisted keys: part_revision, profile, printer_id, outcome.      */
+/* Values must be single tokens (no spaces).                           */
+/*--------------------------------------------------------------------*/
+applyProvenance: PROCEDURE
+   PARSE ARG ticketId, output
+   IF output = '' THEN RETURN
+   allowed = 'part_revision profile printer_id outcome'
+   fields = ''
+   remaining = output
+   DO WHILE remaining \= ''
+      PARSE VAR remaining line '0a'x remaining
+      p = POS('RALPHCLIP_PROVENANCE:', line)
+      IF p = 0 THEN ITERATE
+      kv = STRIP(SUBSTR(line, p + LENGTH('RALPHCLIP_PROVENANCE:')))
+      PARSE VAR kv key '=' val
+      key = STRIP(key); val = STRIP(val)
+      IF key = '' | val = '' THEN ITERATE
+      IF WORDPOS(key, allowed) = 0 THEN ITERATE
+      fields = fields key'="'val'"'
+   END
+   fields = STRIP(fields)
+   IF fields = '' THEN RETURN
+   gmutex = .environment~at('RALPHCLIP.MUTEX')
+   IF gmutex \= .nil THEN
+      gmutex~ticketChange(ticketId, fields)
+   ELSE
+      CALL .FossilHelper~ticketChange ticketId, fields
+   RETURN
+
+/*--------------------------------------------------------------------*/
+/* runStartupSweep — recover orphaned in-progress tickets (R4)         */
+/* Any in-progress ticket at startup is an orphan from a dead run.      */
+/* Route SAFELY using the actuation ledger: if the irreversible step    */
+/* already fired, move to in-flight (reconcile confirms, never re-run); */
+/* otherwise reopen for a fresh attempt.                                */
+/*--------------------------------------------------------------------*/
+runStartupSweep: PROCEDURE
+   rows. = .FossilHelper~ticketsInStatus('in-progress', '%u|%t|%x(assignee)|%x(project)')
+   IF rows.0 = 0 THEN RETURN
+   gmutex = .environment~at('RALPHCLIP.MUTEX')
+   recovered = 0
+   DO i = 1 TO rows.0
+      line = STRIP(rows.i)
+      IF line = '' THEN ITERATE
+      PARSE VAR line tid '|' ttitle '|' tassignee '|' tproj
+      tid = STRIP(tid); ttitle = STRIP(ttitle); tproj = STRIP(tproj)
+      IF tid = '' THEN ITERATE
+
+      IF .ActuationLedger~isActuated(tid':dispatch') THEN DO
+         nowEpoch = .FossilHelper~epochNow()
+         expectedBy = nowEpoch + 3600
+         IF gmutex \= .nil THEN
+            gmutex~ticketChange(tid, 'status=in-flight expected_by='expectedBy)
+         ELSE
+            CALL .FossilHelper~ticketChange tid, 'status=in-flight expected_by='expectedBy
+         SAY '[sweep] Orphan "'ttitle'" had actuated — moved to in-flight for reconcile.'
+      END
+      ELSE DO
+         IF gmutex \= .nil THEN
+            gmutex~ticketChange(tid, 'status=open')
+         ELSE
+            CALL .FossilHelper~ticketChange tid, 'status=open'
+         SAY '[sweep] Orphan "'ttitle'" had not actuated — reopened.'
+      END
+      CALL logGov 'STARTUP SWEEP', tproj, 'Recovered orphaned ticket' tid '("'ttitle'")'
+      recovered = recovered + 1
+   END
+   IF recovered > 0 THEN DO
+      SAY '[sweep] Recovered' recovered 'orphaned in-progress ticket(s).'
+      IF gmutex \= .nil THEN
+         gmutex~commitAll('[sweep] recovered' recovered 'orphaned tickets')
+      ELSE
+         CALL .FossilHelper~commitAll '[sweep] recovered' recovered 'orphaned tickets'
+   END
+   RETURN
+
+/*--------------------------------------------------------------------*/
+/* runReconcilePhase — advance in-flight tickets against external      */
+/* reality (R3; fixes D, E and failure modes a & b).                   */
+/*                                                                     */
+/* For each in-flight ticket, run the dispatching agent's              */
+/* reconcile_script (cwd = agent working_dir, RALPHCLIP_TICKET_ID set).*/
+/* The script prints exactly one verdict line:                         */
+/*   RECONCILE: DONE     -> close (outcome=success), release resource   */
+/*   RECONCILE: FAILED   -> close (outcome=failure), release resource   */
+/*   RECONCILE: PENDING  -> still running                               */
+/* Anything else / error / no output is treated as PENDING.            */
+/* PENDING past expected_by -> watchdog escalation (resource stays      */
+/* held: we never dispatch onto a printer we've lost contact with).    */
+/*--------------------------------------------------------------------*/
+runReconcilePhase: PROCEDURE
+   PARSE ARG runId, notifyFile
+
+   fmt = '%u|%t|%x(assignee)|%x(project)|%x(expected_by)|%x(gate_type)'
+   rows. = .FossilHelper~ticketsInStatus('in-flight', fmt)
+   IF rows.0 = 0 THEN RETURN
+
+   SAY ''
+   SAY '--- Reconcile phase:' rows.0 'in-flight ticket(s) ---'
+   gmutex = .environment~at('RALPHCLIP.MUTEX')
+   nowEpoch = .FossilHelper~epochNow()
+
+   DO i = 1 TO rows.0
+      line = STRIP(rows.i)
+      IF line = '' THEN ITERATE
+      PARSE VAR line tid '|' ttitle '|' tassignee '|' tproj '|' texpect '|' tgate
+      tid = STRIP(tid); ttitle = STRIP(ttitle); tassignee = STRIP(tassignee)
+      tproj = STRIP(tproj); texpect = STRIP(texpect)
+      IF tid = '' THEN ITERATE
+
+      agentToml = 'agents/'tassignee'.toml'
+      IF \SysFileExists(agentToml) THEN DO
+         SAY '[reconcile] No agent config for "'tassignee'" — leaving in-flight.'
+         ITERATE
+      END
+      ac = .TomlParser~parse(agentToml)
+      reconcileScript = .TomlParser~get(ac, 'reconcile_script', '')
+      workDir = .TomlParser~get(ac, 'working_dir', '.')
+      IF LEFT(workDir, 1) = '~' THEN
+         workDir = VALUE('HOME',, 'ENVIRONMENT') || SUBSTR(workDir, 2)
+
+      verdict = 'PENDING'
+      provenanceOut = ''
+      IF reconcileScript = '' THEN
+         SAY '[reconcile] Agent "'tassignee'" has no reconcile_script — PENDING.'
+      ELSE IF \SysFileExists(reconcileScript) THEN
+         SAY '[reconcile] reconcile_script not found ('reconcileScript') — PENDING.'
+      ELSE DO
+         CALL VALUE 'RALPHCLIP_TICKET_ID', tid, 'ENVIRONMENT'
+         cmd = 'cd "'workDir'" && timeout 60 bash "'reconcileScript'" 2>&1'
+         ADDRESS SYSTEM cmd WITH OUTPUT STEM rec.
+         DO k = 1 TO rec.0
+            provenanceOut = provenanceOut || rec.k || '0a'x
+            l = rec.k
+            IF POS('RECONCILE: DONE', l) > 0 THEN verdict = 'DONE'
+            ELSE IF POS('RECONCILE: FAILED', l) > 0 THEN verdict = 'FAILED'
+            ELSE IF POS('RECONCILE: PENDING', l) > 0 THEN verdict = 'PENDING'
+         END
+      END
+
+      SELECT
+         WHEN verdict = 'DONE' THEN DO
+            CALL applyProvenance tid, provenanceOut
+            IF gmutex \= .nil THEN DO
+               gmutex~ticketChange(tid, 'outcome=success')
+               gmutex~ticketClose(tid)
+            END
+            ELSE DO
+               CALL .FossilHelper~ticketChange tid, 'outcome=success'
+               CALL .FossilHelper~ticketClose tid
+            END
+            CALL logGov 'RECONCILED', tproj, tassignee '→ "'ttitle'" outcome=success'
+            CALL writeHandoff ttitle, tid, tassignee, 'reconcile', -
+               'post-success:reconcile', runId, tproj
+            SAY '[reconcile] "'ttitle'" DONE — closed (resource released).'
+         END
+         WHEN verdict = 'FAILED' THEN DO
+            CALL applyProvenance tid, provenanceOut
+            IF gmutex \= .nil THEN DO
+               gmutex~ticketChange(tid, 'outcome=failure')
+               gmutex~ticketClose(tid)
+            END
+            ELSE DO
+               CALL .FossilHelper~ticketChange tid, 'outcome=failure'
+               CALL .FossilHelper~ticketClose tid
+            END
+            CALL logGov 'RECONCILED', tproj, tassignee '→ "'ttitle'" outcome=failure'
+            CALL writeHandoff ttitle, tid, tassignee, 'reconcile', -
+               'post-failure:reconcile', runId, tproj
+            SAY '[reconcile] "'ttitle'" FAILED — closed (resource released); notify will report failure.'
+         END
+         OTHERWISE DO
+            IF DATATYPE(texpect, 'W') & texpect > 0 & nowEpoch > texpect THEN DO
+               emptyLog = .Array~new
+               ef = .EscalationWriter~write(ttitle, tid, tassignee, tproj, -
+                  0, emptyLog, .nil, '', '', -
+                  'Watchdog: in-flight past expected_by ('texpect'); no completion observed', -
+                  'escalations')
+               IF gmutex \= .nil THEN
+                  gmutex~ticketChange(tid, 'status=escalated')
+               ELSE
+                  CALL .FossilHelper~ticketChange tid, 'status=escalated'
+               CALL logGov 'WATCHDOG ESCALATION', tproj, -
+                  tassignee '→ "'ttitle'" exceeded expected_by; escalated'
+               entry = DATE('S') TIME() '|' tassignee '|' tproj '|' -
+                  'Watchdog escalation: "' || ttitle || '" past expected_by' || '0a'x
+               CALL CHAROUT notifyFile, entry, 1 + CHARS(notifyFile)
+               CALL STREAM notifyFile, 'C', 'CLOSE'
+               SAY '[reconcile] "'ttitle'" exceeded watchdog deadline — ESCALATED (resource held for human).'
+            END
+            ELSE
+               SAY '[reconcile] "'ttitle'" still PENDING — leaving in-flight.'
+         END
+      END
+   END
+
+   IF gmutex \= .nil THEN
+      gmutex~commitAll('[reconcile] run:'runId)
+   ELSE
+      CALL .FossilHelper~commitAll '[reconcile] run:'runId
+   SAY '--- Reconcile phase complete ---'
+   SAY ''
    RETURN
 
 /*--------------------------------------------------------------------*/

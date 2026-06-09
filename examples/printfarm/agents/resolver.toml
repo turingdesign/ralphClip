@@ -1,0 +1,9 @@
+role = "Part Resolver"
+runtime = "rexx"
+script = "scripts/resolve-part.rex"
+budget_usd = 0.00
+projects = ["prints"]
+
+# R6: a DETERMINISTIC, non-AI agent. It turns an order into a concrete
+# part_revision + profile with no model call — so there is no
+# nondeterminism and no cost at the step that feeds the printer.

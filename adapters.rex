@@ -99,6 +99,16 @@
    ELSE
       result['complete'] = 0
 
+   /* R3: in-flight check. An actuator that has dispatched an irreversible,*/
+   /* long-running external action (e.g. start-print) and is now awaiting  */
+   /* completion via an external event emits <promise>IN_FLIGHT</promise>  */
+   /* instead of COMPLETE. The orchestrator parks the ticket in the        */
+   /* durable 'in-flight' state and the reconcile phase resolves it later. */
+   IF result~hasIndex('output') THEN
+      result['inflight'] = (POS('<promise>IN_FLIGHT</promise>', result['output']) > 0)
+   ELSE
+      result['inflight'] = 0
+
    /* Legacy compat: populate 'success' from 'ok' */
    IF result['ok'] THEN result['success'] = 1
    ELSE result['success'] = 0
@@ -120,6 +130,7 @@
    result['token_in']      = tokenIn
    result['token_out']     = tokenOut
    result['complete']      = 0
+   result['inflight']      = 0
    result['cost']          = 0
    RETURN result
 

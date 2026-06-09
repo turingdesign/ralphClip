@@ -248,6 +248,51 @@
    RETURN
 
 /*--------------------------------------------------------------------*/
+/* resourceHeldBy — is a named exclusive resource currently held?       */
+/* (R2) Returns the ticket id of the active holder, or '' if free.     */
+/* "Held" means a ticket carries resource=<name> AND is in a non-       */
+/* terminal active state (in-progress or in-flight).                   */
+/*--------------------------------------------------------------------*/
+::METHOD resourceHeldBy CLASS
+   USE ARG resource
+   resource = .FossilHelper~shellSafe(resource)
+   IF resource = '' THEN RETURN ''
+   rows. = .FossilHelper~ticketList('resource="'resource'"', '%u|%x(status)')
+   DO i = 1 TO rows.0
+      line = STRIP(rows.i)
+      IF line = '' THEN ITERATE
+      PARSE VAR line tid '|' st
+      st = STRIP(st)
+      /* in-progress / in-flight = actively holding. escalated = a       */
+      /* watchdog lost contact mid-job; keep the resource LOCKED until a  */
+      /* human resolves it — never dispatch onto a printer we can't see.  */
+      IF st = 'in-progress' | st = 'in-flight' | st = 'escalated' THEN RETURN STRIP(tid)
+   END
+   RETURN ''
+
+/*--------------------------------------------------------------------*/
+/* ticketsInStatus — list all tickets in a given status, repo-wide      */
+/* (R3/R4) Used by the reconcile phase and the startup sweep.          */
+/* Returns a stem; row format defaults to id|title|assignee|project.   */
+/*--------------------------------------------------------------------*/
+::METHOD ticketsInStatus CLASS
+   USE ARG status, format
+   status = .FossilHelper~shellSafe(status)
+   IF ARG(2, 'O') THEN format = '%u|%t|%x(assignee)|%x(project)'
+   RETURN .FossilHelper~ticketList('status="'status'"', format)
+
+/*--------------------------------------------------------------------*/
+/* epochNow — current UTC epoch seconds (R3 watchdog clock)            */
+/*--------------------------------------------------------------------*/
+::METHOD epochNow CLASS
+   ADDRESS SYSTEM "date -u '+%s' 2>/dev/null" WITH OUTPUT STEM e.
+   IF e.0 > 0 THEN DO
+      v = STRIP(e.1)
+      IF DATATYPE(v, 'W') THEN RETURN v
+   END
+   RETURN 0
+
+/*--------------------------------------------------------------------*/
 /* tagExists — check whether a tag/checkin ref exists                   */
 /* Returns 1 if found, 0 otherwise                                     */
 /*--------------------------------------------------------------------*/

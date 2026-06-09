@@ -114,7 +114,13 @@ for col in \
     "depends TEXT DEFAULT ''" \
     "cost_usd REAL DEFAULT 0.0" \
     "acceptance TEXT DEFAULT ''" \
-    "gate_type TEXT DEFAULT ''"; do
+    "gate_type TEXT DEFAULT ''" \
+    "resource TEXT DEFAULT ''" \
+    "expected_by TEXT DEFAULT ''" \
+    "outcome TEXT DEFAULT ''" \
+    "part_revision TEXT DEFAULT ''" \
+    "profile TEXT DEFAULT ''" \
+    "printer_id TEXT DEFAULT ''"; do
     colname=$(echo "$col" | awk '{print $1}')
     $FOSSIL_SQL "ALTER TABLE ticket ADD COLUMN $col;" 2>/dev/null && \
         echo "  Added field: $colname" || \

@@ -1,0 +1,28 @@
+[company]
+name = "PrintFarm"
+monthly_budget_usd = 20.00
+
+# A single physical 3D printer fulfils orders. The whole point of this
+# example is the IRREVERSIBLE side-effect: starting a print. R1-R6 make
+# that safe under retries, crashes, and dropped status channels.
+
+[projects.prints]
+client = "Internal"
+budget_usd = 20.00
+working_dir = "~/printfarm/workspace"
+context_wiki = "Projects/Prints/Context"
+goals = ["G001"]
+
+[governance]
+# Starting a print is gated for a human in the trusted-but-verify phase;
+# drop "dispatch-print" from require_approval only once you trust it.
+require_approval = ["dispatch-print"]
+auto_approve = ["metrics"]
+
+[governance.escalation]
+max_consecutive_failures = 3
+notification_file = "/tmp/ralphclip-printfarm-escalation.txt"
+
+[orchestrator]
+max_iterations = 3
+log_dir = "runs"
