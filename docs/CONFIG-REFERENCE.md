@@ -147,12 +147,49 @@ fail_action = "park"                 # park | escalate | skip — action after a
 fallback_runtime = "gemini"          # optional: try this runtime if primary fails
 fallback_model = "gemini-3-flash"    # model for fallback runtime
 
+# --- Durable Actuation (v2.2) ---
+# For agents that perform an IRREVERSIBLE external action and then await
+# a long-running result (e.g. start a print, await completion).
+resource = "printer"                 # exclusive resource; only one ticket may
+                                     # hold it at a time (in-progress/in-flight/
+                                     # escalated all count as holding)
+reconcile_script = "scripts/reconcile-print.sh"  # run by the reconcile phase to
+                                     # learn the in-flight job's ACTUAL state;
+                                     # must print one of:
+                                     #   RECONCILE: DONE | FAILED | PENDING
+max_runtime_seconds = 14400          # watchdog horizon; if a ticket is still
+                                     # in-flight past this, it escalates to a human
+
 # --- Context ---
 context = """
 Optional multi-line context string injected into every prompt.
 Use for domain-specific instructions that apply to all tasks.
 """
 ```
+
+### Durable actuation (v2.2)
+
+For agents whose work has irreversible external side-effects, the
+actuator script signals state through two promises and a provenance
+convention, and the orchestrator carries the job through a durable
+`in-flight` state:
+
+| Mechanism | Where | Meaning |
+|-----------|-------|---------|
+| `<promise>COMPLETE</promise>` | actuator stdout | work finished synchronously (existing behaviour) |
+| `<promise>IN_FLIGHT</promise>` | actuator stdout | irreversible action dispatched; await reconciliation |
+| `RALPHCLIP_PROVENANCE: key=value` | actuator stdout | stamp `part_revision`/`profile`/`printer_id`/`outcome` on the ticket (values must be single tokens) |
+| `RECONCILE: DONE\|FAILED\|PENDING` | reconcile_script stdout | the in-flight job's actual state now |
+
+New ticket fields (added by `setup.sh` for new companies, or
+`migrate-2.2.0.sh` for existing ones): `resource`, `expected_by`,
+`outcome`, `part_revision`, `profile`, `printer_id`.
+
+Actuator scripts receive `RALPHCLIP_TICKET_ID`, `RALPHCLIP_HOME`, and
+`RALPHCLIP_LEDGER` in the environment. The idempotency guard lives at
+`$RALPHCLIP_HOME/scripts/lib/actuation-guard.sh`. **Always** launch the
+orchestrator through `bin/ralphclip-run.sh` (it holds a `flock` so two
+runs cannot race). See `docs/DURABLE-ORCHESTRATION.md`.
 
 ### Retry Defaults (backward compatible)
 

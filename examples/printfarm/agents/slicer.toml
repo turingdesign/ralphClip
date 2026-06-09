@@ -1,0 +1,9 @@
+role = "Slicer"
+runtime = "script"
+script = "scripts/slice.sh"
+budget_usd = 0.00
+trigger = "after:resolver"
+projects = ["prints"]
+
+# Produces gcode from the resolved part. This is REVERSIBLE (it only
+# writes a file), so it needs no actuation guard.

@@ -1,0 +1,16 @@
+role = "Printer Dispatch"
+runtime = "script"
+script = "scripts/dispatch-print.sh"
+budget_usd = 0.00
+trigger = "after:slicer"
+projects = ["prints"]
+
+# R2: exclusive resource. Only ONE ticket may hold "printer" at a time;
+# claimTicket refuses to start a second print while one is active.
+resource = "printer"
+
+# R3: the orchestrator's reconcile phase runs this script to learn the
+# print's ACTUAL state, and escalates if it stays in-flight past the
+# watchdog horizon (seconds) without completing.
+reconcile_script = "scripts/reconcile-print.sh"
+max_runtime_seconds = 14400        # 4h watchdog for a long print

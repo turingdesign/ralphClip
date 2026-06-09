@@ -86,6 +86,7 @@
    outcome['totalCost']    = 0
    outcome['adapterUsed']  = agentRuntime
    outcome['taskSafeName'] = TRANSLATE(ticketTitle, '_', ' ')
+   outcome['inflight']     = .false
 
    taskSafeName  = outcome['taskSafeName']
    attemptLog    = outcome['attemptLog']
@@ -152,6 +153,12 @@
                'iter' iter '($'FORMAT(runCost,,4)')'
             LEAVE
          END
+
+         /* R3: dispatched-and-awaiting (long-running external action) */
+         IF iterResult['inflight'] THEN DO
+            SAY '['agentName'] Dispatched; awaiting external completion (in-flight).'
+            LEAVE
+         END
       END /* Ralph loop */
 
       /* Record attempt */
@@ -180,6 +187,23 @@
          spanStatus, spanErrInfo, preTag)
 
       /* ---- Evaluate result ---- */
+
+      /* R3: DISPATCHED (in-flight) — the irreversible action is out in    */
+      /* the world; completion will be confirmed later by the reconcile    */
+      /* phase. Treat as a successful end-of-work for THIS run.            */
+      IF iterResult['ok'] & iterResult['inflight'] THEN DO
+         postMsg = '[dispatched] task:'ticketTitle -
+                   'adapter:'currentRuntime 'run:'runId
+         postTag = 'dispatched:'taskSafeName
+         mutex~commitWithTag(postMsg, postTag)
+
+         outcome['completed']   = .false
+         outcome['inflight']    = .true
+         outcome['lastResult']  = iterResult
+         outcome['adapterUsed'] = currentRuntime
+         outcome['totalCost']   = totalCost
+         RETURN outcome
+      END
 
       IF iterResult['ok'] & iterResult['complete'] THEN DO
          /* SUCCESS — checkpoint through mutex */
