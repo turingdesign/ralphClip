@@ -12,7 +12,7 @@
 /* Usage:                                                              */
 /*   worker = .TaskWorker~new(taskSpec, mutex, tracer, runId)         */
 /*   msg = worker~start('execute')       -- async dispatch            */
-/*   result = msg~result                 -- blocks until done         */
+/*   res = msg~res                 -- blocks until done         */
 /*--------------------------------------------------------------------*/
 
 ::CLASS TaskWorker PUBLIC
@@ -47,7 +47,7 @@
 /* This method is designed to be called via ~start for async dispatch. */
 /* Returns a Directory with:                                           */
 /*   completed     — .true / .false                                   */
-/*   lastResult    — final adapter result Directory                   */
+/*   lastResult    — final adapter res Directory                   */
 /*   attemptLog    — Array of attempt Directories                     */
 /*   totalCost     — accumulated cost in USD                          */
 /*   adapterUsed   — the adapter that succeeded (or last one tried)   */
@@ -78,7 +78,7 @@
    maxIterations  = taskSpec['maxIterations']
    runDir         = taskSpec['runDir']
 
-   /* Prepare result package */
+   /* Prepare res package */
    outcome = .Directory~new
    outcome['completed']    = .false
    outcome['lastResult']   = .nil
@@ -136,8 +136,8 @@
          totalCost = totalCost + runCost
 
          /* Log output (file per agent — no contention) */
-         CALL self~logOutput runDir, agentName, projCode, -
-            attempt || '.' || iter, iterResult
+         self~logOutput(runDir, agentName, projCode, -
+            attempt || '.' || iter, iterResult)
 
          /* Check for runtime error */
          IF \iterResult['ok'] THEN DO
@@ -186,7 +186,7 @@
          iterResult['token_in'], iterResult['token_out'], -
          spanStatus, spanErrInfo, preTag)
 
-      /* ---- Evaluate result ---- */
+      /* ---- Evaluate res ---- */
 
       /* R3: DISPATCHED (in-flight) — the irreversible action is out in    */
       /* the world; completion will be confirmed later by the reconcile    */
@@ -247,7 +247,7 @@
 
       /* Backoff wait (skip on last attempt) */
       IF attempt < taskMaxRetries THEN
-         CALL .BackoffHelper~wait taskBackoff, taskBackoffBase, attempt
+         .BackoffHelper~wait(taskBackoff, taskBackoffBase, attempt)
 
    END /* retry loop */
 
@@ -287,25 +287,25 @@ workerRuntimeError:
 
 
 /*--------------------------------------------------------------------*/
-/* makeCrashResult — build a fatal result from an unexpected error      */
+/* makeCrashResult — build a fatal res from an unexpected error      */
 /*--------------------------------------------------------------------*/
 ::METHOD makeCrashResult PRIVATE
    USE ARG errMsg
-   result = .Directory~new
-   result['ok']            = .false
-   result['error_class']   = 'fatal'
-   result['error_message'] = errMsg
-   result['output']        = 'Worker thread crashed: ' || errMsg
-   result['duration_ms']   = 0
-   result['token_in']      = 0
-   result['token_out']     = 0
-   result['complete']      = 0
-   result['cost']          = 0
-   RETURN result
+   res = .Directory~new
+   res['ok']            = .false
+   res['error_class']   = 'fatal'
+   res['error_message'] = errMsg
+   res['output']        = 'Worker thread crashed: ' || errMsg
+   res['duration_ms']   = 0
+   res['token_in']      = 0
+   res['token_out']     = 0
+   res['complete']      = 0
+   res['cost']          = 0
+   RETURN res
 /* Each agent has its own file, so no contention.                      */
 /*--------------------------------------------------------------------*/
 ::METHOD logOutput PRIVATE
-   USE ARG runDir, agentName, projCode, attemptIter, result
+   USE ARG runDir, agentName, projCode, attemptIter, res
 
    logFile = runDir'/'agentName'-'projCode'.log'
 
@@ -315,16 +315,16 @@ workerRuntimeError:
    entry = entry || 'Project:   ' projCode                     || '0a'x
    entry = entry || 'Attempt:   ' attemptIter                  || '0a'x
    entry = entry || 'Time:      ' DATE('S') TIME()             || '0a'x
-   entry = entry || 'OK:        ' result['ok']                 || '0a'x
-   entry = entry || 'Error:     ' result['error_class'] -
-                     ':' result['error_message']               || '0a'x
-   entry = entry || 'Cost:      $' result['cost']              || '0a'x
-   entry = entry || 'Duration:  ' result['duration_ms'] 'ms'   || '0a'x
-   entry = entry || 'Tokens:    ' result['token_in'] 'in /' -
-                     result['token_out'] 'out'                 || '0a'x
-   entry = entry || 'Complete:  ' result['complete']           || '0a'x
+   entry = entry || 'OK:        ' res['ok']                 || '0a'x
+   entry = entry || 'Error:     ' res['error_class'] -
+                     ':' res['error_message']               || '0a'x
+   entry = entry || 'Cost:      $' res['cost']              || '0a'x
+   entry = entry || 'Duration:  ' res['duration_ms'] 'ms'   || '0a'x
+   entry = entry || 'Tokens:    ' res['token_in'] 'in /' -
+                     res['token_out'] 'out'                 || '0a'x
+   entry = entry || 'Complete:  ' res['complete']           || '0a'x
    entry = entry || '========================================' || '0a'x
-   entry = entry || result['output']                           || '0a'x
+   entry = entry || res['output']                           || '0a'x
    entry = entry || '0a'x
 
    CALL CHAROUT logFile, entry

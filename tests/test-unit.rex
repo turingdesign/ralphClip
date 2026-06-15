@@ -244,6 +244,11 @@ readLineValue: PROCEDURE
    END
 
    chunk = SUBSTR(page, pos + LENGTH(marker))
+   /* Cut at the end of THIS line first: REXX word parsing splits on
+      blanks/tabs only — a linefeed is NOT a blank, so without this the
+      parsed token runs across the newline into the next line and the
+      numeric check fails (every budget line then reads as 0). */
+   PARSE VAR chunk chunk ('0a'x) .
    PARSE VAR chunk spent .
    IF DATATYPE(STRIP(spent), 'N') THEN RETURN STRIP(spent)
    RETURN 0

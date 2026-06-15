@@ -20,7 +20,7 @@
 /*                                                                     */
 /* Usage (REXX):                                                       */
 /*   IF .ActuationLedger~isActuated(key) THEN ... skip ...             */
-/*   CALL .ActuationLedger~markActuated key, 'print-start sent'        */
+/*   .ActuationLedger~markActuated(key, 'print-start sent')           */
 /*--------------------------------------------------------------------*/
 
 ::CLASS ActuationLedger PUBLIC

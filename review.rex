@@ -161,7 +161,7 @@ doApply:
       SAY '  Action:' r['action']
       IF r['notes'] \= '' THEN SAY '  Notes:' r['notes']
       SAY ''
-      CALL .EscalationReader~applyResponse r
+      .EscalationReader~applyResponse(r)
       SAY ''
    END
 
@@ -197,10 +197,10 @@ doApprove:
       assignee = STRIP(assignee)
 
       SAY '  Approving:' title '(ticket:' tid', agent:' assignee')'
-      CALL .FossilHelper~ticketChange tid, 'status=open'
+      .FossilHelper~ticketChange(tid, 'status=open')
    END
 
-   CALL .FossilHelper~commitAll '[approval] batch approval via review.rex'
+   .FossilHelper~commitAll('[approval] batch approval via review.rex')
    SAY ''
    SAY 'Done. All tickets re-opened for processing.'
    RETURN
@@ -261,8 +261,8 @@ doRequeue:
    SAY 'Current status:' status
    SAY 'Re-opening...'
 
-   CALL .FossilHelper~ticketChange ticketId, 'status=open'
-   CALL .FossilHelper~commitAll '[requeue] ticket:'ticketId 'via review.rex'
+   .FossilHelper~ticketChange(ticketId, 'status=open')
+   .FossilHelper~commitAll('[requeue] ticket:'ticketId 'via review.rex')
 
    SAY 'Done. Ticket re-opened for next orchestrator run.'
    RETURN

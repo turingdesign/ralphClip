@@ -64,6 +64,18 @@
    waves = .Array~new
    remaining = self~copyArray(candidates)
    currentCompleted = completedAgents
+
+   /* Names of every agent with work THIS run. An after:<agent> trigger
+      only blocks while its target is itself a candidate in this run
+      (ordering hint); if the target has no open work it can never
+      complete this run, and the ticket-level depends field — checked
+      against actual Fossil status — is the real gate. Without this the
+      pipeline deadlocks across runs once the upstream agent's tickets
+      are all closed. */
+   candidateNames = ''
+   DO i = 1 TO candidates~items
+      candidateNames = candidateNames candidates[i]['agentName']
+   END
    maxWaves = 20  /* safety limit to prevent infinite loops */
 
    DO waveNum = 1 TO maxWaves
@@ -75,7 +87,7 @@
 
       DO i = 1 TO remaining~items
          c = remaining[i]
-         IF self~isReady(c, currentCompleted) THEN
+         IF self~isReady(c, currentCompleted, candidateNames) THEN
             ready~append(c)
          ELSE
             blocked~append(c)
@@ -152,7 +164,8 @@
 /* isReady — check if a candidate can run given current completions    */
 /*--------------------------------------------------------------------*/
 ::METHOD isReady PRIVATE
-   USE ARG candidate, completedAgents
+   USE ARG candidate, completedAgents, candidateNames
+   IF ARG(3, 'O') THEN candidateNames = ''
 
    trigger = candidate['trigger']
    deps    = candidate['deps']
@@ -164,7 +177,8 @@
       WHEN trigger = 'manual' THEN RETURN 0  /* never auto-dispatch */
       WHEN LEFT(trigger, 6) = 'after:' THEN DO
          depAgent = SUBSTR(trigger, 7)
-         IF WORDPOS(depAgent, completedAgents) = 0 THEN RETURN 0
+         IF WORDPOS(depAgent, completedAgents) = 0 ,
+            & WORDPOS(depAgent, candidateNames) > 0 THEN RETURN 0
       END
       WHEN LEFT(trigger, 5) = 'cron:' THEN DO
          /* Cron triggers are evaluated at plan time, not wave time.

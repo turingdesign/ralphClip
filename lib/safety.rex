@@ -28,22 +28,26 @@
 /*--------------------------------------------------------------------*/
 
 ::routine safetyHandler PUBLIC
-  USE ARG conditionType
+  USE ARG conditionType, errorLine, condObj
 
-  /* Gather condition info — ooRexx provides these via CONDITION() */
-  condObj = CONDITION('O')
+  /* SIGL and CONDITION() are only valid in the scope that trapped the */
+  /* condition, so the trap labels in orchestrate.rex capture them and  */
+  /* pass them in. Fall back gracefully if called without them.         */
+  IF ARG(2, 'O') THEN errorLine = '(unknown)'
+  IF ARG(3, 'O') THEN condObj = .nil
+
   IF condObj \= .nil THEN DO
     condDesc    = condObj~description
     condCode    = condObj~code
     condMessage = condObj~message
+    IF condMessage = .nil THEN condMessage = ''
+    IF condDesc = .nil THEN condDesc = ''
   END
   ELSE DO
-    condDesc    = CONDITION('D')
-    condCode    = CONDITION('C')
+    condDesc    = ''
+    condCode    = ''
     condMessage = '(no message object available)'
   END
-
-  errorLine = SIGL
 
   /* Build structured crash record */
   ts = DATE('S') TIME()

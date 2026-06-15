@@ -182,14 +182,14 @@
 /*   3. Validation rules are satisfied (basic file-exists checks)      */
 /*                                                                     */
 /* Returns a Directory:                                                */
-/*   result['ok']       — .true if all checks pass                    */
-/*   result['errors']   — Array of error description strings          */
+/*   verdict['ok']      — .true if all checks pass                    */
+/*   verdict['errors']  — Array of error description strings          */
 /*--------------------------------------------------------------------*/
 ::METHOD validate CLASS
    USE ARG ho
 
-   result = .Directory~new
-   result['ok'] = .true
+   verdict = .Directory~new
+   verdict['ok'] = .true
    errors = .Array~new
 
    /* 1. Check Fossil ref exists */
@@ -197,7 +197,7 @@
    IF fossilRef \= '' & fossilRef \= 'N/A' THEN DO
       IF \(.FossilHelper~tagExists(fossilRef)) THEN DO
          errors~append('Fossil ref does not exist:' fossilRef)
-         result['ok'] = .false
+         verdict['ok'] = .false
       END
    END
 
@@ -211,7 +211,7 @@
          IF oneFile = '' THEN ITERATE
          IF \SysFileExists(oneFile) THEN DO
             errors~append('Payload file missing:' oneFile)
-            result['ok'] = .false
+            verdict['ok'] = .false
          END
       END
    END
@@ -230,7 +230,7 @@
             path = STRIP(SUBSTR(rule, 14))
             IF \SysFileExists(path) THEN DO
                errors~append('Validation rule failed — file missing:' path)
-               result['ok'] = .false
+               verdict['ok'] = .false
             END
          END
          WHEN LEFT(rule, 16) = 'record count >= ' THEN DO
@@ -240,7 +240,7 @@
             IF \DATATYPE(threshold, 'W') THEN threshold = 0
             IF actual < threshold THEN DO
                errors~append('Validation rule failed — record count' actual '<' threshold)
-               result['ok'] = .false
+               verdict['ok'] = .false
             END
          END
          WHEN rule = 'record count > 0' THEN DO
@@ -248,7 +248,7 @@
             IF \DATATYPE(actual, 'W') THEN actual = 0
             IF actual <= 0 THEN DO
                errors~append('Validation rule failed — record count is 0')
-               result['ok'] = .false
+               verdict['ok'] = .false
             END
          END
          OTHERWISE
@@ -257,8 +257,8 @@
       END
    END
 
-   result['errors'] = errors
-   RETURN result
+   verdict['errors'] = errors
+   RETURN verdict
 
 
 /*--------------------------------------------------------------------*/

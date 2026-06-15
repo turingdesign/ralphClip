@@ -204,11 +204,11 @@ SAY '  Seeding wiki pages...'
 ctxContent = 'Project: 'projCode || '0a'x
 ctxContent = ctxContent || 'Client: 'client || '0a'x
 ctxContent = ctxContent || 'Goal: 'goal || '0a'x
-CALL .FossilHelper~wikiCommit 'Projects/'projCode'/Context', ctxContent
+.FossilHelper~wikiCommit('Projects/'projCode'/Context', ctxContent)
 
 goalId = 'G-'projCode'-001'
 goalContent = '# 'goalId || '0a'x || '0a'x || goal || '0a'x
-CALL .FossilHelper~wikiCommit 'Goals/'goalId, goalContent
+.FossilHelper~wikiCommit('Goals/'goalId, goalContent)
 
 SAY '  Wiki pages created'
 
@@ -217,16 +217,16 @@ SAY '  Wiki pages created'
 /*--------------------------------------------------------------------*/
 IF goal \= '' THEN DO
    SAY '  Creating initial epic ticket...'
-   CALL .FossilHelper~ticketAdd goal, -
+   .FossilHelper~ticketAdd(goal, -
       'type=epic assignee=cto project='projCode -
-      'goal_id='goalId 'status=open'
+      'goal_id='goalId 'status=open')
    SAY '  Epic ticket created'
 END
 
 /*--------------------------------------------------------------------*/
 /* 5. Fossil commit                                                    */
 /*--------------------------------------------------------------------*/
-CALL .FossilHelper~commitAll '[add-project] 'projCode': 'goal
+.FossilHelper~commitAll('[add-project] 'projCode': 'goal)
 
 SAY ''
 SAY '================================================================'

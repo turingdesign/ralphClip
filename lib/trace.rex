@@ -195,7 +195,7 @@
 
    commitMsg = '[trace] run:'runId 'tasks:'tasksOk'/'tasksTotal ,
                'cost:$'FORMAT(totalCost,,3)
-   CALL .FossilHelper~commitAll commitMsg
+   .FossilHelper~commitAll(commitMsg)
    RETURN
 
 ::METHOD calculateCost PRIVATE

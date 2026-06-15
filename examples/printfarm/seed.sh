@@ -22,15 +22,18 @@ ORDER="${1:-1234}"
 PROJECT="prints"
 
 new_ticket() {
-    # $1 = title, $2.. = extra "field=value" pairs
+    # $1 = title, $2.. = extra "field=value" pairs (split into the space-
+    # separated FIELD VALUE form that stock Fossil actually accepts)
     local title="$1"; shift
-    local out id
-    out="$(fossil ticket add title="$title" project="$PROJECT" status=open type=story "$@" 2>&1 || true)"
+    local out id pair args=()
+    for pair in "$@"; do
+        args+=("${pair%%=*}" "${pair#*=}")
+    done
+    out="$(fossil ticket add title "$title" project "$PROJECT" status open type story "${args[@]}" 2>&1 || true)"
     id="$(printf '%s\n' "$out" | grep -oE '[0-9a-f]{40}' | head -1 || true)"
     if [ -z "$id" ]; then
-        # Fallback: newest open ticket for this title.
-        id="$(fossil ticket list --format '%u|%t' 2>/dev/null \
-              | awk -F'|' -v t="$title" '$2==t{print $1; exit}')"
+        # Fallback: query the ticket table directly for this title.
+        id="$(fossil sql ".mode list" "SELECT tkt_uuid FROM ticket WHERE title='$title' ORDER BY tkt_ctime DESC LIMIT 1;" 2>/dev/null)"
     fi
     printf '%s' "$id"
 }

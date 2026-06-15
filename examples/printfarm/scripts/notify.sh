@@ -17,7 +17,7 @@ GUARD="${RALPHCLIP_HOME:?RALPHCLIP_HOME not set}/scripts/lib/actuation-guard.sh"
 TICKET="${RALPHCLIP_TICKET_ID:?RALPHCLIP_TICKET_ID not set}"
 KEY="${TICKET}:notify"
 
-if "$GUARD" check "$KEY"; then
+if bash "$GUARD" check "$KEY"; then
     echo "Notification already sent for ${TICKET} — not repeating."
     echo "<promise>COMPLETE</promise>"
     exit 0
@@ -36,5 +36,5 @@ echo "[notify] (stub) emailing customer: job ${TICKET} -> ${OUTCOME}"
 
 # Record only after the send above has succeeded (set -e guarantees we
 # do not reach this line if the mailer command failed).
-"$GUARD" mark "$KEY" "customer notified: ${OUTCOME}"
+bash "$GUARD" mark "$KEY" "customer notified: ${OUTCOME}"
 echo "<promise>COMPLETE</promise>"

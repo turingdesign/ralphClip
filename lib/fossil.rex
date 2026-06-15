@@ -3,6 +3,10 @@
 /* fossil.rex — Fossil SCM helper routines for RalphClip               */
 /*--------------------------------------------------------------------*/
 
+/* Register globally so sibling packages (trace, mutex, worker, ...) can */
+/* resolve .FossilHelper without a ::REQUIRES path dependency.           */
+.environment~put(.FossilHelper, 'FOSSILHELPER')
+
 ::CLASS FossilHelper PUBLIC
 
 /*--------------------------------------------------------------------*/
@@ -112,7 +116,7 @@
 ::METHOD wikiAppend CLASS
    USE ARG pageName, line
    existing = .FossilHelper~wikiExport(pageName)
-   CALL .FossilHelper~wikiCommit pageName, existing || line || '0a'x
+   .FossilHelper~wikiCommit(pageName, existing || line || '0a'x)
    RETURN
 
 /*--------------------------------------------------------------------*/
@@ -123,9 +127,124 @@
    USE ARG filters, format
    IF ARG(2, 'O') THEN format = '%u|%t|%x(assignee)|%x(goal_chain)'
 
-   cmd = 'fossil ticket list' filters '--format "' || format || '" 2>/dev/null'
+   /* Stock Fossil has no "ticket list <filters> --format" command.       */
+   /* Queries therefore go through the sqlite shell (fossil sql), which   */
+   /* reads the same materialised TICKET table the ticket commands use.   */
+   /* The filter string ('key=value key="v with spaces" --limit N') and   */
+   /* the %u/%t/%x(field) format string keep their original contract so   */
+   /* no caller changes.                                                  */
+   sel = .FossilHelper~formatToSelect(format)
+   where = ''
+   limit = ''
+   remaining = STRIP(filters)
+   DO WHILE remaining \= ''
+      IF WORD(remaining, 1) = '--limit' THEN DO
+         n = WORD(remaining, 2)
+         IF DATATYPE(n, 'W') THEN limit = ' LIMIT' n
+         remaining = STRIP(SUBWORD(remaining, 3))
+         ITERATE
+      END
+      IF POS('=', remaining) = 0 THEN LEAVE
+      PARSE VAR remaining key '=' rest
+      key = .FossilHelper~sqlIdent(key)
+      IF LEFT(rest, 1) = '"' THEN
+         PARSE VAR rest '"' value '"' remaining
+      ELSE
+         PARSE VAR rest value remaining
+      value = .FossilHelper~valueSafe(value)
+      IF key \= '' THEN DO
+         IF where \= '' THEN where = where 'AND'
+         where = where key"='"value"'"
+      END
+      remaining = STRIP(remaining)
+   END
+
+   sql = 'SELECT' sel 'FROM ticket'
+   IF STRIP(where) \= '' THEN sql = sql 'WHERE' STRIP(where)
+   sql = sql 'ORDER BY tkt_ctime' || limit || ';'
+
+   cmd = 'fossil sql ".mode list" "' || sql || '" 2>/dev/null'
    ADDRESS SYSTEM cmd WITH OUTPUT STEM results.
    RETURN results.
+
+/*--------------------------------------------------------------------*/
+/* formatToSelect — translate a %u|%t|%x(field) format string into a   */
+/* single pipe-joined SQL select expression                            */
+/*--------------------------------------------------------------------*/
+::METHOD formatToSelect CLASS
+   USE ARG format
+   sel = ''
+   remaining = format
+   DO WHILE remaining \= ''
+      PARSE VAR remaining piece '|' remaining
+      piece = STRIP(piece)
+      SELECT
+         WHEN piece = '%u' THEN col = 'tkt_uuid'
+         WHEN piece = '%t' THEN col = 'title'
+         WHEN LEFT(piece, 3) = '%x(' THEN DO
+            PARSE VAR piece '%x(' col ')' .
+            col = .FossilHelper~sqlIdent(col)
+         END
+         OTHERWISE col = ''
+      END
+      IF col = '' THEN ITERATE
+      expr = "COALESCE(CAST("col" AS TEXT),'')"
+      IF sel = '' THEN sel = expr
+      ELSE sel = sel || " || '|' || " || expr
+   END
+   IF sel = '' THEN sel = "COALESCE(tkt_uuid,'')"
+   RETURN sel
+
+/*--------------------------------------------------------------------*/
+/* valueSafe — sanitise a field VALUE for use inside a single-quoted   */
+/* shell argument. Unlike shellSafe it keeps angle brackets (used as   */
+/* goal_chain separators); quotes, backslash, backtick, dollar, pipe,  */
+/* semicolon and ampersand are still stripped.                         */
+/*--------------------------------------------------------------------*/
+::METHOD valueSafe CLASS
+   USE ARG input
+   safe = ''
+   allowed = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-.:,/=@()+#<>'
+   DO i = 1 TO LENGTH(input)
+      c = SUBSTR(input, i, 1)
+      IF POS(c, allowed) > 0 THEN safe = safe || c
+   END
+   RETURN safe
+
+/*--------------------------------------------------------------------*/
+/* sqlIdent — sanitise a column/field identifier (alnum + underscore)  */
+/*--------------------------------------------------------------------*/
+::METHOD sqlIdent CLASS
+   USE ARG input
+   safe = ''
+   allowed = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_'
+   DO i = 1 TO LENGTH(input)
+      c = SUBSTR(input, i, 1)
+      IF POS(c, allowed) > 0 THEN safe = safe || c
+   END
+   RETURN safe
+
+/*--------------------------------------------------------------------*/
+/* fieldArgs — parse 'k=v k2="v with spaces"' into the FIELD 'VALUE'   */
+/* pair list that fossil ticket add/change actually accepts            */
+/*--------------------------------------------------------------------*/
+::METHOD fieldArgs CLASS
+   USE ARG fields
+   args = ''
+   remaining = STRIP(fields)
+   DO WHILE remaining \= ''
+      IF POS('=', remaining) = 0 THEN LEAVE
+      PARSE VAR remaining key '=' rest
+      key = .FossilHelper~sqlIdent(key)
+      IF LEFT(rest, 1) = '"' THEN
+         PARSE VAR rest '"' value '"' remaining
+      ELSE
+         PARSE VAR rest value remaining
+      value = .FossilHelper~valueSafe(value)
+      IF key \= '' THEN args = args key "'" || value || "'"
+      remaining = STRIP(remaining)
+   END
+   RETURN STRIP(args)
 
 /*--------------------------------------------------------------------*/
 /* ticketNext — get next open ticket for an agent, optionally filtered  */
@@ -160,9 +279,13 @@
 /*--------------------------------------------------------------------*/
 ::METHOD ticketAdd CLASS
    USE ARG title, fields
+   /* Stock Fossil syntax is space-separated FIELD VALUE pairs, not      */
+   /* field=value. Values are parsed from the fields string FIRST, then  */
+   /* sanitised individually (sanitising the whole string would strip    */
+   /* the quotes that delimit multi-word values).                        */
    title = .FossilHelper~shellSafe(title)
-   fields = .FossilHelper~shellSafe(fields)
-   cmd = 'fossil ticket add title="' || title || '"' fields '2>/dev/null'
+   args = .FossilHelper~fieldArgs(fields)
+   cmd = "fossil ticket add title '" || title || "'" args '2>/dev/null'
    ADDRESS SYSTEM cmd
    RETURN
 
@@ -172,8 +295,8 @@
 ::METHOD ticketChange CLASS
    USE ARG ticketId, fields
    ticketId = .FossilHelper~shellSafe(ticketId)
-   fields = .FossilHelper~shellSafe(fields)
-   cmd = 'fossil ticket change "' || ticketId || '"' fields '2>/dev/null'
+   args = .FossilHelper~fieldArgs(fields)
+   cmd = "fossil ticket change '" || ticketId || "'" args '2>/dev/null'
    ADDRESS SYSTEM cmd
    RETURN
 
@@ -182,7 +305,7 @@
 /*--------------------------------------------------------------------*/
 ::METHOD ticketClose CLASS
    USE ARG ticketId
-   CALL .FossilHelper~ticketChange ticketId, 'status=closed'
+   .FossilHelper~ticketChange(ticketId, 'status=closed')
    RETURN
 
 /*--------------------------------------------------------------------*/
@@ -191,9 +314,10 @@
 ::METHOD ticketField CLASS
    USE ARG ticketId, fieldName
    ticketId = .FossilHelper~shellSafe(ticketId)
-   fieldName = .FossilHelper~shellSafe(fieldName)
-   format = '%x(' || fieldName || ')'
-   cmd = 'fossil ticket list uuid="'ticketId'" --format "'format'" --limit 1 2>/dev/null'
+   fieldName = .FossilHelper~sqlIdent(fieldName)
+   sql = "SELECT COALESCE(CAST("fieldName" AS TEXT),'') FROM ticket" -
+         "WHERE tkt_uuid='"ticketId"' LIMIT 1;"
+   cmd = 'fossil sql ".mode list" "' || sql || '" 2>/dev/null'
    ADDRESS SYSTEM cmd WITH OUTPUT STEM val.
    IF val.0 = 0 THEN RETURN ''
    RETURN STRIP(val.1)
@@ -235,7 +359,7 @@
    ADDRESS SYSTEM 'fossil addremove 2>/dev/null'
    ADDRESS SYSTEM 'fossil commit -m "' || message || '" --allow-empty 2>/dev/null'
    IF tagName \= '' THEN
-      CALL .FossilHelper~tag tagName
+      .FossilHelper~tag(tagName)
    RETURN
 
 /*--------------------------------------------------------------------*/
@@ -285,6 +409,10 @@
 /* epochNow — current UTC epoch seconds (R3 watchdog clock)            */
 /*--------------------------------------------------------------------*/
 ::METHOD epochNow CLASS
+   /* Epoch seconds are 10 digits; the ooRexx default NUMERIC DIGITS 9   */
+   /* makes DATATYPE(v,'W') report 0 for them. Every routine doing epoch */
+   /* arithmetic or comparison must also raise its own precision.        */
+   NUMERIC DIGITS 18
    ADDRESS SYSTEM "date -u '+%s' 2>/dev/null" WITH OUTPUT STEM e.
    IF e.0 > 0 THEN DO
       v = STRIP(e.1)

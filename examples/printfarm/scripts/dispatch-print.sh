@@ -23,7 +23,7 @@ echo "RALPHCLIP_PROVENANCE: printer_id=${PRINTER_ID}"
 # If we have ALREADY attempted this actuation, never send again. Hand
 # straight back to the reconcile phase, which is the source of truth for
 # the actual outcome.
-if "$GUARD" check "$KEY"; then
+if bash "$GUARD" check "$KEY"; then
     echo "Print already dispatched for ${TICKET} (ledger hit) — not repeating."
     echo "<promise>IN_FLIGHT</promise>"
     exit 0
@@ -42,7 +42,7 @@ fi
 # a small double-print window on a crash between send and mark), move the
 # `"$GUARD" mark` line to AFTER the send block. Choose with eyes open.
 # ---------------------------------------------------------------------
-"$GUARD" mark "$KEY" "print-start attempted on ${PRINTER_ID}"
+bash "$GUARD" mark "$KEY" "print-start attempted on ${PRINTER_ID}"
 
 #### INTEGRATION SEAM — replace with your real printer start command ####
 # e.g. upload gcode over FTPS, then publish the MQTT 'start' to the Bambu:

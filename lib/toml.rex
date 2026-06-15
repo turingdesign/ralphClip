@@ -180,7 +180,10 @@
 /*--------------------------------------------------------------------*/
 ::METHOD sections CLASS
    USE ARG config, prefix
-   result = .Array~new
+   /* NOTE: the local must not be named 'result' — standalone message
+      instructions like supplier~next assign/drop the special variable
+      RESULT, silently clobbering it. */
+   list = .Array~new
    supplier = config~supplier
    DO WHILE supplier~available
       key = supplier~index
@@ -191,11 +194,11 @@
          candidate = prefix || '.' || segment
          /* Add if not already present */
          found = .false
-         DO i = 1 TO result~items
-            IF result[i] = candidate THEN found = .true
+         DO i = 1 TO list~items
+            IF list[i] = candidate THEN found = .true
          END
-         IF \found THEN result~append(candidate)
+         IF \found THEN list~append(candidate)
       END
       supplier~next
    END
-   RETURN result
+   RETURN list

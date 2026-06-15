@@ -37,10 +37,10 @@
    IF resource \= '' THEN DO
       holder = .FossilHelper~resourceHeldBy(resource)
       IF holder \= '' THEN RETURN ''   /* busy — leave ticket open */
-      CALL .FossilHelper~ticketChange ticketId, 'status=in-progress resource='resource
+      .FossilHelper~ticketChange(ticketId, 'status=in-progress resource='resource)
    END
    ELSE
-      CALL .FossilHelper~ticketChange ticketId, 'status=in-progress'
+      .FossilHelper~ticketChange(ticketId, 'status=in-progress')
 
    RETURN ticket
 
@@ -50,37 +50,37 @@
 
 ::METHOD commitWithTag GUARDED
    USE ARG message, tagName
-   CALL .FossilHelper~commitWithTag message, tagName
+   .FossilHelper~commitWithTag(message, tagName)
    RETURN
 
 ::METHOD commitAll GUARDED
    USE ARG message
-   CALL .FossilHelper~commitAll message
+   .FossilHelper~commitAll(message)
    RETURN
 
 ::METHOD ticketChange GUARDED
    USE ARG ticketId, fields
-   CALL .FossilHelper~ticketChange ticketId, fields
+   .FossilHelper~ticketChange(ticketId, fields)
    RETURN
 
 ::METHOD ticketClose GUARDED
    USE ARG ticketId
-   CALL .FossilHelper~ticketClose ticketId
+   .FossilHelper~ticketClose(ticketId)
    RETURN
 
 ::METHOD ticketAdd GUARDED
    USE ARG title, fields
-   CALL .FossilHelper~ticketAdd title, fields
+   .FossilHelper~ticketAdd(title, fields)
    RETURN
 
 ::METHOD wikiAppend GUARDED
    USE ARG pageName, line
-   CALL .FossilHelper~wikiAppend pageName, line
+   .FossilHelper~wikiAppend(pageName, line)
    RETURN
 
 ::METHOD wikiCommit GUARDED
    USE ARG pageName, content
-   CALL .FossilHelper~wikiCommit pageName, content
+   .FossilHelper~wikiCommit(pageName, content)
    RETURN
 
 /*--------------------------------------------------------------------*/
@@ -111,7 +111,7 @@
    existingCost = .FossilHelper~ticketField(ticketId, 'cost_usd')
    IF \DATATYPE(existingCost, 'N') THEN existingCost = 0
    newCost = existingCost + cost
-   CALL .FossilHelper~ticketChange ticketId, 'cost_usd='newCost
+   .FossilHelper~ticketChange(ticketId, 'cost_usd='newCost)
 
    /* Update wiki Budget page — read, modify, write back */
    page = .FossilHelper~wikiExport('Budget')
@@ -128,7 +128,7 @@
    ELSE
       page = self~updateBudgetLine(page, agentName':', cost)
 
-   CALL .FossilHelper~wikiCommit 'Budget', page
+   .FossilHelper~wikiCommit('Budget', page)
    RETURN
 
 /*--------------------------------------------------------------------*/
@@ -202,6 +202,11 @@
    END
 
    chunk = SUBSTR(page, pos + LENGTH(marker))
+   /* Cut at the end of THIS line first: REXX word parsing splits on
+      blanks/tabs only — a linefeed is NOT a blank, so without this the
+      parsed token runs across the newline into the next line and the
+      numeric check fails (every budget line then reads as 0). */
+   PARSE VAR chunk chunk ('0a'x) .
    PARSE VAR chunk spent .
    IF DATATYPE(STRIP(spent), 'N') THEN RETURN STRIP(spent)
    RETURN 0

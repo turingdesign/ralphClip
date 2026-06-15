@@ -243,13 +243,13 @@ END
 /*--------------------------------------------------------------------*/
 /* Seed learnings wiki page                                            */
 /*--------------------------------------------------------------------*/
-CALL .FossilHelper~wikiCommit 'AgentLearnings/'name, 'No learnings yet.'
+.FossilHelper~wikiCommit('AgentLearnings/'name, 'No learnings yet.')
 SAY '  Seeded wiki: AgentLearnings/'name
 
 /*--------------------------------------------------------------------*/
 /* Fossil commit                                                       */
 /*--------------------------------------------------------------------*/
-CALL .FossilHelper~commitAll '[add-agent] 'name' ('runtime'): 'role
+.FossilHelper~commitAll('[add-agent] 'name' ('runtime'): 'role)
 
 SAY ''
 SAY '================================================================'

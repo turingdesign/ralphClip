@@ -12,7 +12,9 @@
 /*--------------------------------------------------------------------*/
 
 SIGNAL ON HALT   NAME cleanup
-SIGNAL ON ERROR  NAME errorHandler
+/* Do NOT trap ERROR: nonzero RCs from ADDRESS SYSTEM are normal control */
+/* flow here (runtime probes, quality gates, grep). Trapping ERROR makes */
+/* the first failing host command kill the entire run.                   */
 SIGNAL ON SYNTAX NAME syntaxHandler
 
 RALPHCLIP_VERSION = '2.2.0'
@@ -20,6 +22,10 @@ RALPHCLIP_VERSION = '2.2.0'
 /* Resolve paths */
 PARSE SOURCE . . sourceFile
 ralphclipHome = LEFT(sourceFile, LASTPOS('/', sourceFile) - 1)
+
+/* Epoch-second arithmetic (expected_by watchdog) needs more than the   */
+/* default 9 significant digits.                                        */
+NUMERIC DIGITS 18
 
 /* Load libraries */
 CALL (ralphclipHome'/lib/toml.rex')
@@ -253,7 +259,7 @@ IF escalResponses~items > 0 THEN DO
       resp = escalResponses[er]
       SAY '[escalation]' resp['action'] '→' resp['task'] -
          '(ticket:' resp['ticket_id']')'
-      CALL .EscalationReader~applyResponse resp
+      .EscalationReader~applyResponse(resp)
    END
    SAY '[escalation] Done.'
    SAY ''
@@ -448,7 +454,7 @@ DO p = 1 TO projectSections~items
    waves = scheduler~buildWaves(completedAgents)
 
    IF waves~items > 0 THEN
-      CALL .WaveScheduler~describeWaves waves
+      .WaveScheduler~describeWaves(waves)
 
    /*-----------------------------------------------------------------*/
    /* WAVE EXECUTION LOOP                                              */
@@ -763,11 +769,15 @@ readFile: PROCEDURE
 /* parkTask — write a parked task file using the ParkedWriter          */
 /*--------------------------------------------------------------------*/
 parkTask: PROCEDURE
-   PARSE ARG taskName, attempts, finalAdapter, result, attemptLog, ac, agentName
+   /* USE ARG, not PARSE ARG: PARSE stringifies object arguments (the
+      result Directory would arrive as the text "a Directory"). The local
+      is named taskResult because sup~next below drops the special
+      variable RESULT. */
+   USE ARG taskName, attempts, finalAdapter, taskResult, attemptLog, ac, agentName
 
    /* Build a TOML config summary string */
    taskConfig = '[task.'agentName']' || '0a'x
-   taskConfig = taskConfig || 'runtime = "'result['error_class']'"' || '0a'x
+   taskConfig = taskConfig || 'runtime = "'taskResult['error_class']'"' || '0a'x
    /* Include key fields from agent config */
    sup = ac~supplier
    DO WHILE sup~available
@@ -776,8 +786,8 @@ parkTask: PROCEDURE
    END
 
    filePath = .ParkedWriter~write(taskName, attempts, finalAdapter, -
-      result['error_class'], result['error_message'], -
-      attemptLog, taskConfig, result['output'], 'parked_tasks')
+      taskResult['error_class'], taskResult['error_message'], -
+      attemptLog, taskConfig, taskResult['output'], 'parked_tasks')
 
    SAY '['agentName'] Parked task written to:' filePath
    RETURN
@@ -812,7 +822,7 @@ writeHandoff: PROCEDURE
    IF gmutex \= .nil THEN
       gmutex~commitAll(handoffMsg)
    ELSE
-      CALL .FossilHelper~commitAll handoffMsg
+      .FossilHelper~commitAll(handoffMsg)
    RETURN
 
 /*--------------------------------------------------------------------*/
@@ -908,7 +918,7 @@ logGov: PROCEDURE
    IF gmutex \= .nil THEN
       gmutex~wikiAppend('GovernanceLog', entry)
    ELSE
-      CALL .FossilHelper~wikiAppend 'GovernanceLog', entry
+      .FossilHelper~wikiAppend('GovernanceLog', entry)
    RETURN
 
 requiresApproval: PROCEDURE
@@ -953,7 +963,7 @@ matchesCron: PROCEDURE
 cronFieldMatches: PROCEDURE
    PARSE ARG field, value
 
-   /* Handle */N step on wildcard: */5 means every 5th */
+   /* Handle step-on-wildcard cron fields (slash-N): every Nth unit */
    IF LEFT(field, 2) = '*/' THEN DO
       step = SUBSTR(field, 3)
       IF DATATYPE(step, 'W') & step > 0 THEN
@@ -1041,7 +1051,7 @@ checkEscalation: PROCEDURE EXPOSE maxFailures notifyFile runDir
          IF gmutex \= .nil THEN
             gmutex~ticketChange(tid, 'status=escalated')
          ELSE
-            CALL .FossilHelper~ticketChange tid, 'status=escalated'
+            .FossilHelper~ticketChange(tid, 'status=escalated')
 
          /* Write an escalation document for each ticket */
          escalFile = .EscalationWriter~write( -
@@ -1059,8 +1069,8 @@ checkEscalation: PROCEDURE EXPOSE maxFailures notifyFile runDir
       IF gmutex \= .nil THEN
          gmutex~commitAll('[escalation] agent:'agentName 'suspended after' consecutiveFails 'failures')
       ELSE
-         CALL .FossilHelper~commitAll -
-            '[escalation] agent:'agentName 'suspended after' consecutiveFails 'failures'
+         .FossilHelper~commitAll( -
+            '[escalation] agent:'agentName 'suspended after' consecutiveFails 'failures')
    END
    RETURN
 
@@ -1102,7 +1112,7 @@ applyProvenance: PROCEDURE
    IF gmutex \= .nil THEN
       gmutex~ticketChange(ticketId, fields)
    ELSE
-      CALL .FossilHelper~ticketChange ticketId, fields
+      .FossilHelper~ticketChange(ticketId, fields)
    RETURN
 
 /*--------------------------------------------------------------------*/
@@ -1113,6 +1123,7 @@ applyProvenance: PROCEDURE
 /* otherwise reopen for a fresh attempt.                                */
 /*--------------------------------------------------------------------*/
 runStartupSweep: PROCEDURE
+   NUMERIC DIGITS 18   /* epoch arithmetic */
    rows. = .FossilHelper~ticketsInStatus('in-progress', '%u|%t|%x(assignee)|%x(project)')
    IF rows.0 = 0 THEN RETURN
    gmutex = .environment~at('RALPHCLIP.MUTEX')
@@ -1130,14 +1141,14 @@ runStartupSweep: PROCEDURE
          IF gmutex \= .nil THEN
             gmutex~ticketChange(tid, 'status=in-flight expected_by='expectedBy)
          ELSE
-            CALL .FossilHelper~ticketChange tid, 'status=in-flight expected_by='expectedBy
+            .FossilHelper~ticketChange(tid, 'status=in-flight expected_by='expectedBy)
          SAY '[sweep] Orphan "'ttitle'" had actuated — moved to in-flight for reconcile.'
       END
       ELSE DO
          IF gmutex \= .nil THEN
             gmutex~ticketChange(tid, 'status=open')
          ELSE
-            CALL .FossilHelper~ticketChange tid, 'status=open'
+            .FossilHelper~ticketChange(tid, 'status=open')
          SAY '[sweep] Orphan "'ttitle'" had not actuated — reopened.'
       END
       CALL logGov 'STARTUP SWEEP', tproj, 'Recovered orphaned ticket' tid '("'ttitle'")'
@@ -1148,7 +1159,7 @@ runStartupSweep: PROCEDURE
       IF gmutex \= .nil THEN
          gmutex~commitAll('[sweep] recovered' recovered 'orphaned tickets')
       ELSE
-         CALL .FossilHelper~commitAll '[sweep] recovered' recovered 'orphaned tickets'
+         .FossilHelper~commitAll('[sweep] recovered' recovered 'orphaned tickets')
    END
    RETURN
 
@@ -1167,6 +1178,7 @@ runStartupSweep: PROCEDURE
 /* held: we never dispatch onto a printer we've lost contact with).    */
 /*--------------------------------------------------------------------*/
 runReconcilePhase: PROCEDURE
+   NUMERIC DIGITS 18   /* epoch comparison against expected_by */
    PARSE ARG runId, notifyFile
 
    fmt = '%u|%t|%x(assignee)|%x(project)|%x(expected_by)|%x(gate_type)'
@@ -1205,7 +1217,9 @@ runReconcilePhase: PROCEDURE
          SAY '[reconcile] reconcile_script not found ('reconcileScript') — PENDING.'
       ELSE DO
          CALL VALUE 'RALPHCLIP_TICKET_ID', tid, 'ENVIRONMENT'
-         cmd = 'cd "'workDir'" && timeout 60 bash "'reconcileScript'" 2>&1'
+         rs = reconcileScript
+         IF LEFT(rs, 1) \= '/' THEN rs = DIRECTORY() || '/' || rs
+         cmd = 'cd "'workDir'" && timeout 60 bash "'rs'" 2>&1'
          ADDRESS SYSTEM cmd WITH OUTPUT STEM rec.
          DO k = 1 TO rec.0
             provenanceOut = provenanceOut || rec.k || '0a'x
@@ -1224,8 +1238,8 @@ runReconcilePhase: PROCEDURE
                gmutex~ticketClose(tid)
             END
             ELSE DO
-               CALL .FossilHelper~ticketChange tid, 'outcome=success'
-               CALL .FossilHelper~ticketClose tid
+               .FossilHelper~ticketChange(tid, 'outcome=success')
+               .FossilHelper~ticketClose(tid)
             END
             CALL logGov 'RECONCILED', tproj, tassignee '→ "'ttitle'" outcome=success'
             CALL writeHandoff ttitle, tid, tassignee, 'reconcile', -
@@ -1239,8 +1253,8 @@ runReconcilePhase: PROCEDURE
                gmutex~ticketClose(tid)
             END
             ELSE DO
-               CALL .FossilHelper~ticketChange tid, 'outcome=failure'
-               CALL .FossilHelper~ticketClose tid
+               .FossilHelper~ticketChange(tid, 'outcome=failure')
+               .FossilHelper~ticketClose(tid)
             END
             CALL logGov 'RECONCILED', tproj, tassignee '→ "'ttitle'" outcome=failure'
             CALL writeHandoff ttitle, tid, tassignee, 'reconcile', -
@@ -1257,7 +1271,7 @@ runReconcilePhase: PROCEDURE
                IF gmutex \= .nil THEN
                   gmutex~ticketChange(tid, 'status=escalated')
                ELSE
-                  CALL .FossilHelper~ticketChange tid, 'status=escalated'
+                  .FossilHelper~ticketChange(tid, 'status=escalated')
                CALL logGov 'WATCHDOG ESCALATION', tproj, -
                   tassignee '→ "'ttitle'" exceeded expected_by; escalated'
                entry = DATE('S') TIME() '|' tassignee '|' tproj '|' -
@@ -1275,7 +1289,7 @@ runReconcilePhase: PROCEDURE
    IF gmutex \= .nil THEN
       gmutex~commitAll('[reconcile] run:'runId)
    ELSE
-      CALL .FossilHelper~commitAll '[reconcile] run:'runId
+      .FossilHelper~commitAll('[reconcile] run:'runId)
    SAY '--- Reconcile phase complete ---'
    SAY ''
    RETURN
@@ -1284,7 +1298,7 @@ runReconcilePhase: PROCEDURE
 /* Quality gates                                                       */
 /*--------------------------------------------------------------------*/
 runQualityGates: PROCEDURE
-   PARSE ARG gateType, projCode, workingDir, config
+   USE ARG gateType, projCode, workingDir, config   /* config is an object */
 
    IF gateType = '' THEN RETURN 1
 
@@ -1389,7 +1403,7 @@ createStoriesFromOutput: PROCEDURE
       IF gmutex \= .nil THEN
          gmutex~ticketAdd(title, fields)
       ELSE
-         CALL .FossilHelper~ticketAdd title, fields
+         .FossilHelper~ticketAdd(title, fields)
       SAY '[stories] Created:' title '→' assignee
       created = created + 1
 
@@ -1443,7 +1457,7 @@ createStoriesFromOutput: PROCEDURE
          IF gmutex \= .nil THEN
             gmutex~ticketChange(ticketId, 'depends="'resolvedDeps'"')
          ELSE
-            CALL .FossilHelper~ticketChange ticketId, 'depends="'resolvedDeps'"'
+            .FossilHelper~ticketChange(ticketId, 'depends="'resolvedDeps'"')
          SAY '[stories] Resolved dependencies for ticket' ticketId
       END
    END
@@ -1500,7 +1514,7 @@ createTicketsFromOutput: PROCEDURE
          IF gmutex \= .nil THEN
             gmutex~ticketAdd(title, fields)
          ELSE
-            CALL .FossilHelper~ticketAdd title, fields
+            .FossilHelper~ticketAdd(title, fields)
          SAY '[tickets] Created fix ticket:' title '→' assignee
       END
 
@@ -1520,7 +1534,7 @@ updateLearnings: PROCEDURE
    IF gmutex \= .nil THEN
       gmutex~wikiAppend('AgentLearnings/'agentName, entry)
    ELSE
-      CALL .FossilHelper~wikiAppend 'AgentLearnings/'agentName, entry
+      .FossilHelper~wikiAppend('AgentLearnings/'agentName, entry)
    RETURN
 
 /*--------------------------------------------------------------------*/
@@ -1558,16 +1572,16 @@ cleanup:
    SAY ''
    SAY 'Interrupted. Committing partial state...'
    CALL logGov 'INTERRUPTED', 'all', 'Ctrl-C received'
-   CALL .FossilHelper~commitAll 'interrupted run' DATE('S')
+   .FossilHelper~commitAll('interrupted run' DATE('S'))
    EXIT 1
 
 /*--------------------------------------------------------------------*/
 /* SIGNAL ON ERROR / SYNTAX handlers                                   */
 /*--------------------------------------------------------------------*/
 errorHandler:
-   CALL safetyHandler 'ERROR'
+   CALL safetyHandler 'ERROR', SIGL, CONDITION('O')
    EXIT 2
 
 syntaxHandler:
-   CALL safetyHandler 'SYNTAX'
+   CALL safetyHandler 'SYNTAX', SIGL, CONDITION('O')
    EXIT 3

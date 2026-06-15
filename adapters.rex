@@ -6,22 +6,26 @@
 /* runtimes: Claude Code, Mistral Vibe, Gemini CLI, Trinity,          */
 /* shell scripts, ooRexx scripts, and MCP bridge (stub).              */
 /*                                                                     */
-/* Every adapter returns a standardised result Directory:              */
-/*   result['ok']            — .true / .false                         */
-/*   result['error_class']   — "transient"|"semantic"|"fatal"|.nil    */
-/*   result['error_message'] — human-readable error string            */
-/*   result['output']        — text output from the agent             */
-/*   result['duration_ms']   — wall-clock execution time (integer)    */
-/*   result['token_in']      — input token count (0 for non-AI)       */
-/*   result['token_out']     — output token count (0 for non-AI)      */
-/*   result['complete']      — 1 if <promise>COMPLETE</promise> found */
-/*   result['cost']          — estimated cost in USD (legacy compat)  */
+/* Every adapter returns a standardised res Directory:              */
+/*   res['ok']            — .true / .false                         */
+/*   res['error_class']   — "transient"|"semantic"|"fatal"|.nil    */
+/*   res['error_message'] — human-readable error string            */
+/*   res['output']        — text output from the agent             */
+/*   res['duration_ms']   — wall-clock execution time (integer)    */
+/*   res['token_in']      — input token count (0 for non-AI)       */
+/*   res['token_out']     — output token count (0 for non-AI)      */
+/*   res['complete']      — 1 if <promise>COMPLETE</promise> found */
+/*   res['cost']          — estimated cost in USD (legacy compat)  */
 /*                                                                     */
 /* Error classification:                                               */
 /*   transient — timeout, rate limit, temporary API error → retry     */
 /*   semantic  — malformed output, schema violation → retry + context */
 /*   fatal     — auth failure, missing tool, unsupported → park now   */
 /*--------------------------------------------------------------------*/
+
+/* Register globally so lib/worker.rex can resolve these classes        */
+.environment~put(.AgentAdapter, 'AGENTADAPTER')
+.environment~put(.BackoffHelper, 'BACKOFFHELPER')
 
 ::CLASS AgentAdapter PUBLIC
 
@@ -59,7 +63,7 @@
    USE ARG skipPermissions
 
 /*--------------------------------------------------------------------*/
-/* run — dispatch to the correct runtime, return normalised result     */
+/* run — dispatch to the correct runtime, return normalised res     */
 /*--------------------------------------------------------------------*/
 ::METHOD run
    EXPOSE runtime
@@ -69,70 +73,70 @@
    CALL TIME 'R'
 
    SELECT
-      WHEN runtime = 'claude'       THEN result = self~runClaude(prompt)
-      WHEN runtime = 'claude-code'  THEN result = self~runClaude(prompt)
-      WHEN runtime = 'mistral'      THEN result = self~runMistral(prompt)
-      WHEN runtime = 'mistral-vibe' THEN result = self~runMistral(prompt)
-      WHEN runtime = 'gemini'       THEN result = self~runGemini(prompt)
-      WHEN runtime = 'gemini-cli'   THEN result = self~runGemini(prompt)
-      WHEN runtime = 'trinity'      THEN result = self~runTrinity(prompt)
-      WHEN runtime = 'script'       THEN result = self~runScript(prompt)
-      WHEN runtime = 'bash'         THEN result = self~runScript(prompt)
-      WHEN runtime = 'rexx'         THEN result = self~runRexx(prompt)
-      WHEN runtime = 'oorexx'       THEN result = self~runRexx(prompt)
-      WHEN runtime = 'mcp-bridge'   THEN result = self~runMcpBridge(prompt)
+      WHEN runtime = 'claude'       THEN res = self~runClaude(prompt)
+      WHEN runtime = 'claude-code'  THEN res = self~runClaude(prompt)
+      WHEN runtime = 'mistral'      THEN res = self~runMistral(prompt)
+      WHEN runtime = 'mistral-vibe' THEN res = self~runMistral(prompt)
+      WHEN runtime = 'gemini'       THEN res = self~runGemini(prompt)
+      WHEN runtime = 'gemini-cli'   THEN res = self~runGemini(prompt)
+      WHEN runtime = 'trinity'      THEN res = self~runTrinity(prompt)
+      WHEN runtime = 'script'       THEN res = self~runScript(prompt)
+      WHEN runtime = 'bash'         THEN res = self~runScript(prompt)
+      WHEN runtime = 'rexx'         THEN res = self~runRexx(prompt)
+      WHEN runtime = 'oorexx'       THEN res = self~runRexx(prompt)
+      WHEN runtime = 'mcp-bridge'   THEN res = self~runMcpBridge(prompt)
       OTHERWISE DO
-         result = self~makeResult(.false, 'fatal', -
+         res = self~makeResult(.false, 'fatal', -
                      'Unknown runtime:' runtime, '', 0, 0, 0)
-         RETURN result
+         RETURN res
       END
    END
 
    /* Fill in duration if not already set */
    elapsed = TIME('E')
-   IF \result~hasIndex('duration_ms') | result['duration_ms'] = 0 THEN
-      result['duration_ms'] = TRUNC(elapsed * 1000)
+   IF \res~hasIndex('duration_ms') | res['duration_ms'] = 0 THEN
+      res['duration_ms'] = TRUNC(elapsed * 1000)
 
    /* Universal completion check */
-   IF result~hasIndex('output') THEN
-      result['complete'] = (POS('<promise>COMPLETE</promise>', result['output']) > 0)
+   IF res~hasIndex('output') THEN
+      res['complete'] = (POS('<promise>COMPLETE</promise>', res['output']) > 0)
    ELSE
-      result['complete'] = 0
+      res['complete'] = 0
 
    /* R3: in-flight check. An actuator that has dispatched an irreversible,*/
    /* long-running external action (e.g. start-print) and is now awaiting  */
    /* completion via an external event emits <promise>IN_FLIGHT</promise>  */
    /* instead of COMPLETE. The orchestrator parks the ticket in the        */
    /* durable 'in-flight' state and the reconcile phase resolves it later. */
-   IF result~hasIndex('output') THEN
-      result['inflight'] = (POS('<promise>IN_FLIGHT</promise>', result['output']) > 0)
+   IF res~hasIndex('output') THEN
+      res['inflight'] = (POS('<promise>IN_FLIGHT</promise>', res['output']) > 0)
    ELSE
-      result['inflight'] = 0
+      res['inflight'] = 0
 
    /* Legacy compat: populate 'success' from 'ok' */
-   IF result['ok'] THEN result['success'] = 1
-   ELSE result['success'] = 0
+   IF res['ok'] THEN res['success'] = 1
+   ELSE res['success'] = 0
 
-   RETURN result
+   RETURN res
 
 
 /*--------------------------------------------------------------------*/
-/* makeResult — construct a standardised result Directory              */
+/* makeResult — construct a standardised res Directory              */
 /*--------------------------------------------------------------------*/
 ::METHOD makeResult PRIVATE
    USE ARG ok, errorClass, errorMessage, output, durationMs, tokenIn, tokenOut
-   result = .Directory~new
-   result['ok']            = ok
-   result['error_class']   = errorClass
-   result['error_message'] = errorMessage
-   result['output']        = output
-   result['duration_ms']   = durationMs
-   result['token_in']      = tokenIn
-   result['token_out']     = tokenOut
-   result['complete']      = 0
-   result['inflight']      = 0
-   result['cost']          = 0
-   RETURN result
+   res = .Directory~new
+   res['ok']            = ok
+   res['error_class']   = errorClass
+   res['error_message'] = errorMessage
+   res['output']        = output
+   res['duration_ms']   = durationMs
+   res['token_in']      = tokenIn
+   res['token_out']     = tokenOut
+   res['complete']      = 0
+   res['inflight']      = 0
+   res['cost']          = 0
+   RETURN res
 
 
 /*--------------------------------------------------------------------*/
@@ -198,13 +202,13 @@
              '<' tmpFile -
              '2>&1'
 
-   result = self~runCliCommand(cmdLine, tmpFile, 600)
+   res = self~runCliCommand(cmdLine, tmpFile, 600)
 
    /* Claude reports cost and tokens in its output */
-   result['cost']      = self~parseCostFromOutput(result['output'], 'cost: $')
-   result['token_in']  = self~parseIntFromOutput(result['output'], 'Input tokens:')
-   result['token_out'] = self~parseIntFromOutput(result['output'], 'Output tokens:')
-   RETURN result
+   res['cost']      = self~parseCostFromOutput(res['output'], 'cost: $')
+   res['token_in']  = self~parseIntFromOutput(res['output'], 'Input tokens:')
+   res['token_out'] = self~parseIntFromOutput(res['output'], 'Output tokens:')
+   RETURN res
 
 
 /*--------------------------------------------------------------------*/
@@ -223,14 +227,14 @@
              '--max-price 0.50' -
              '2>&1'
 
-   result = self~runCliCommand(cmdLine, tmpFile, 300)
+   res = self~runCliCommand(cmdLine, tmpFile, 300)
 
-   result['cost'] = self~parseCostFromOutput(result['output'], 'Total cost: $')
-   IF result['cost'] = 0 THEN
-      result['cost'] = self~parseCostFromOutput(result['output'], 'cost: $')
-   result['token_in']  = self~parseIntFromOutput(result['output'], 'Input tokens:')
-   result['token_out'] = self~parseIntFromOutput(result['output'], 'Output tokens:')
-   RETURN result
+   res['cost'] = self~parseCostFromOutput(res['output'], 'Total cost: $')
+   IF res['cost'] = 0 THEN
+      res['cost'] = self~parseCostFromOutput(res['output'], 'cost: $')
+   res['token_in']  = self~parseIntFromOutput(res['output'], 'Input tokens:')
+   res['token_out'] = self~parseIntFromOutput(res['output'], 'Output tokens:')
+   RETURN res
 
 
 /*--------------------------------------------------------------------*/
@@ -248,15 +252,29 @@
              '<' tmpFile -
              '2>&1'
 
-   result = self~runCliCommand(cmdLine, tmpFile, 300)
+   res = self~runCliCommand(cmdLine, tmpFile, 300)
 
    /* Gemini doesn't report tokens — estimate from word count */
-   words = WORDS(result['output'])
-   result['token_out'] = TRUNC(words * 1.3)
-   result['token_in']  = 0
-   result['cost'] = self~estimateTokenCost(result['output'], 0.000000075)
-   RETURN result
+   words = WORDS(res['output'])
+   res['token_out'] = TRUNC(words * 1.3)
+   res['token_in']  = 0
+   res['cost'] = self~estimateTokenCost(res['output'], 0.000000075)
+   RETURN res
 
+
+/*--------------------------------------------------------------------*/
+/* withTimeout — wrap a shell command line in timeout(1).              */
+/* Command lines here start with cd "dir" && ...; the timeout must     */
+/* wrap the command AFTER the cd ('timeout N cd ...' fails with RC 127 */
+/* because cd is a shell builtin, not an executable).                  */
+/*--------------------------------------------------------------------*/
+::METHOD withTimeout PRIVATE
+   USE ARG cmdLine, timeoutSec
+   IF \DATATYPE(timeoutSec, 'W') THEN timeoutSec = 300
+   p = POS('&&', cmdLine)
+   IF LEFT(STRIP(cmdLine), 3) = 'cd ' & p > 0 THEN
+      RETURN LEFT(cmdLine, p + 1) ' timeout' timeoutSec STRIP(SUBSTR(cmdLine, p + 2))
+   RETURN 'timeout' timeoutSec cmdLine
 
 /*--------------------------------------------------------------------*/
 /* Trinity (Arcee AI) adapter                                          */
@@ -286,7 +304,7 @@
       "'{model: $model, messages: [{role: ""user"", content: $prompt}], max_tokens: 16000}')" -
       '2>&1; rm -f' tmpFile'.hdr'
 
-   cmdLine = 'timeout 600' cmdLine
+   cmdLine = self~withTimeout(cmdLine, 600)
 
    CALL TIME 'R'
    ADDRESS SYSTEM cmdLine WITH OUTPUT STEM out.
@@ -316,30 +334,30 @@
    IF shellRc = 0 & apiError = '' THEN DO
       semantic = self~classifyOutputQuality(output)
       IF semantic \= '' THEN
-         result = self~makeResult(.false, 'semantic', -
+         res = self~makeResult(.false, 'semantic', -
                      'Suspiciously short or empty output', output, -
                      durationMs, tokenIn, tokenOut)
       ELSE
-         result = self~makeResult(.true, .nil, '', output, -
+         res = self~makeResult(.true, .nil, '', output, -
                      durationMs, tokenIn, tokenOut)
    END
    ELSE DO
       IF apiError \= '' THEN DO
          errClass = self~classifyShellError(0, apiError)
-         result = self~makeResult(.false, errClass, apiError, rawOutput, -
+         res = self~makeResult(.false, errClass, apiError, rawOutput, -
                      durationMs, tokenIn, tokenOut)
       END
       ELSE DO
          errClass = self~classifyShellError(shellRc, rawOutput)
          errMsg = self~firstErrorLine(rawOutput)
-         result = self~makeResult(.false, errClass, errMsg, rawOutput, -
+         res = self~makeResult(.false, errClass, errMsg, rawOutput, -
                      durationMs, tokenIn, tokenOut)
       END
    END
 
-   result['cost'] = cost
+   res['cost'] = cost
    CALL SysFileDelete tmpFile
-   RETURN result
+   RETURN res
 
 
 /*--------------------------------------------------------------------*/
@@ -353,8 +371,13 @@
    CALL VALUE 'RALPHCLIP_WORKING_DIR', workingDir, 'ENVIRONMENT'
    CALL VALUE 'RALPHCLIP_TICKET_ID', ticketId, 'ENVIRONMENT'
 
-   cmdLine = 'cd "' || workingDir || '" && bash "' || scriptPath || '" 2>&1'
-   cmdLine = 'timeout 120' cmdLine
+   /* Script paths are workspace-relative; the command cds into the     */
+   /* agent working_dir first, so qualify the path against the           */
+   /* orchestrator's cwd (the workspace) before building the command.    */
+   sp = scriptPath
+   IF LEFT(sp, 1) \= '/' THEN sp = DIRECTORY() || '/' || sp
+   cmdLine = 'cd "' || workingDir || '" && bash "' || sp || '" 2>&1'
+   cmdLine = self~withTimeout(cmdLine, 120)
 
    CALL TIME 'R'
    ADDRESS SYSTEM cmdLine WITH OUTPUT STEM out.
@@ -365,15 +388,15 @@
    durationMs = TRUNC(elapsed * 1000)
 
    IF shellRc = 0 THEN
-      result = self~makeResult(.true, .nil, '', output, durationMs, 0, 0)
+      res = self~makeResult(.true, .nil, '', output, durationMs, 0, 0)
    ELSE DO
       errClass = self~classifyShellError(shellRc, output)
       errMsg = self~firstErrorLine(output)
-      result = self~makeResult(.false, errClass, errMsg, output, durationMs, 0, 0)
+      res = self~makeResult(.false, errClass, errMsg, output, durationMs, 0, 0)
    END
 
-   result['cost'] = 0
-   RETURN result
+   res['cost'] = 0
+   RETURN res
 
 
 /*--------------------------------------------------------------------*/
@@ -388,8 +411,10 @@
    CALL VALUE 'RALPHCLIP_TICKET_ID', ticketId, 'ENVIRONMENT'
    CALL VALUE 'RALPHCLIP_PROMPT', prompt, 'ENVIRONMENT'
 
-   cmdLine = 'cd "' || workingDir || '" && rexx "' || scriptPath || '" 2>&1'
-   cmdLine = 'timeout 120' cmdLine
+   sp = scriptPath
+   IF LEFT(sp, 1) \= '/' THEN sp = DIRECTORY() || '/' || sp
+   cmdLine = 'cd "' || workingDir || '" && rexx "' || sp || '" 2>&1'
+   cmdLine = self~withTimeout(cmdLine, 120)
 
    CALL TIME 'R'
    ADDRESS SYSTEM cmdLine WITH OUTPUT STEM out.
@@ -400,15 +425,15 @@
    durationMs = TRUNC(elapsed * 1000)
 
    IF shellRc = 0 THEN
-      result = self~makeResult(.true, .nil, '', output, durationMs, 0, 0)
+      res = self~makeResult(.true, .nil, '', output, durationMs, 0, 0)
    ELSE DO
       errClass = self~classifyShellError(shellRc, output)
       errMsg = self~firstErrorLine(output)
-      result = self~makeResult(.false, errClass, errMsg, output, durationMs, 0, 0)
+      res = self~makeResult(.false, errClass, errMsg, output, durationMs, 0, 0)
    END
 
-   result['cost'] = 0
-   RETURN result
+   res['cost'] = 0
+   RETURN res
 
 
 /*--------------------------------------------------------------------*/
@@ -451,12 +476,12 @@
 
    SAY '[mcp-bridge] Dry run logged to' dryRunFile
 
-   result = self~makeResult(.false, 'fatal', -
+   res = self~makeResult(.false, 'fatal', -
                'MCP bridge not yet connected', -
                'MCP dry run: request logged to' dryRunFile, -
                0, 0, 0)
-   result['cost'] = 0
-   RETURN result
+   res['cost'] = 0
+   RETURN res
 
 
 /*--------------------------------------------------------------------*/
@@ -467,14 +492,14 @@
 /* runCliCommand — shared template for all CLI-based adapters          */
 /*                                                                     */
 /* Handles: temp file lifecycle, timing, output collection, error      */
-/* classification, semantic quality check, and result construction.    */
+/* classification, semantic quality check, and res construction.    */
 /*                                                                     */
 /* Arguments:                                                          */
 /*   cmdLine    — the shell command to execute (without timeout)       */
 /*   tmpFile    — temp file to clean up after execution                */
 /*   timeoutSec — hard kill timeout in seconds                        */
 /*                                                                     */
-/* Returns: standardised result Directory with ok, output, duration,   */
+/* Returns: standardised res Directory with ok, output, duration,   */
 /*          error_class, error_message, token_in, token_out, cost.     */
 /*          Caller should override token_in/token_out/cost if the      */
 /*          adapter can parse them from the output.                    */
@@ -482,8 +507,7 @@
 ::METHOD runCliCommand PRIVATE
    USE ARG cmdLine, tmpFile, timeoutSec
 
-   IF \DATATYPE(timeoutSec, 'W') THEN timeoutSec = 300
-   cmdLine = 'timeout' timeoutSec cmdLine
+   cmdLine = self~withTimeout(cmdLine, timeoutSec)
 
    CALL TIME 'R'
    ADDRESS SYSTEM cmdLine WITH OUTPUT STEM out.
@@ -496,23 +520,23 @@
    IF shellRc = 0 THEN DO
       semantic = self~classifyOutputQuality(output)
       IF semantic \= '' THEN
-         result = self~makeResult(.false, 'semantic', -
+         res = self~makeResult(.false, 'semantic', -
                      'Suspiciously short or empty output', output, -
                      durationMs, 0, 0)
       ELSE
-         result = self~makeResult(.true, .nil, '', output, -
+         res = self~makeResult(.true, .nil, '', output, -
                      durationMs, 0, 0)
    END
    ELSE DO
       errClass = self~classifyShellError(shellRc, output)
       errMsg = self~firstErrorLine(output)
-      result = self~makeResult(.false, errClass, errMsg, output, -
+      res = self~makeResult(.false, errClass, errMsg, output, -
                   durationMs, 0, 0)
    END
 
-   result['cost'] = 0
+   res['cost'] = 0
    CALL SysFileDelete tmpFile
-   RETURN result
+   RETURN res
 
 ::METHOD writeTempPrompt PRIVATE
    USE ARG prompt

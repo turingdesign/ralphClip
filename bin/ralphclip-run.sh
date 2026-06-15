@@ -38,12 +38,14 @@ if ! command -v flock >/dev/null 2>&1; then
 fi
 
 # -n: fail immediately (don't queue) if another run holds the lock.
-exec flock -n "$LOCK_FILE" rexx "${RALPHCLIP_HOME}/orchestrate.rex" "$@" \
-    || {
-        rc=$?
-        if [ "$rc" -eq 1 ]; then
-            echo "[ralphclip-run] Another run holds the lock; skipping this invocation."
-            exit 0
-        fi
-        exit "$rc"
-    }
+# -E 200: distinct exit code for lock contention so it cannot be confused
+#         with orchestrate.rex itself exiting non-zero.
+# NOTE: no `exec` here — exec replaces this shell, so any || recovery
+# block after it can never run; the contended case would exit 1 silently.
+rc=0
+flock -n -E 200 "$LOCK_FILE" rexx "${RALPHCLIP_HOME}/orchestrate.rex" "$@" || rc=$?
+if [ "$rc" -eq 200 ]; then
+    echo "[ralphclip-run] Another run holds the lock; skipping this invocation."
+    exit 0
+fi
+exit "$rc"

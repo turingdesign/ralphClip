@@ -236,9 +236,10 @@
    entry['reassign_to'] = self~extractField(content, 'Reassign to')
    entry['notes']       = self~extractField(content, 'Notes')
 
-   /* Normalise action to lowercase */
-   entry['action'] = TRANSLATE(entry['action'],, -
-      'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+   /* Normalise action to lowercase. TRANSLATE(string, tableo, tablei): */
+   /* output table FIRST, input table second.                            */
+   entry['action'] = TRANSLATE(entry['action'], -
+      'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')
 
    /* Strip HTML comments from notes */
    notes = entry['notes']
@@ -262,13 +263,13 @@
 
    SELECT
       WHEN action = 'requeue' THEN DO
-         CALL .FossilHelper~ticketChange ticketId, 'status=open'
+         .FossilHelper~ticketChange(ticketId, 'status=open')
          SAY '[escalation] Re-queued ticket' ticketId
          /* If human provided notes, store them in the wiki for the agent */
          IF entry['notes'] \= '' THEN DO
             agentName = entry['agent']
             note = .FossilHelper~isoTimestamp() '- Human guidance:' entry['notes']
-            CALL .FossilHelper~wikiAppend 'AgentLearnings/'agentName, note
+            .FossilHelper~wikiAppend('AgentLearnings/'agentName, note)
             SAY '[escalation] Human notes injected into' agentName 'learnings'
          END
       END
@@ -276,13 +277,13 @@
       WHEN action = 'reassign' THEN DO
          newAgent = entry['reassign_to']
          IF newAgent \= '' THEN DO
-            CALL .FossilHelper~ticketChange ticketId, -
-               'assignee='newAgent 'status=open'
+            .FossilHelper~ticketChange(ticketId, -
+               'assignee='newAgent 'status=open')
             SAY '[escalation] Reassigned ticket' ticketId 'to' newAgent
             IF entry['notes'] \= '' THEN DO
                note = .FossilHelper~isoTimestamp() '- Human guidance (reassigned from' -
                   entry['agent']'):' entry['notes']
-               CALL .FossilHelper~wikiAppend 'AgentLearnings/'newAgent, note
+               .FossilHelper~wikiAppend('AgentLearnings/'newAgent, note)
             END
          END
          ELSE DO
@@ -292,7 +293,7 @@
       END
 
       WHEN action = 'close' THEN DO
-         CALL .FossilHelper~ticketChange ticketId, 'status=closed'
+         .FossilHelper~ticketChange(ticketId, 'status=closed')
          SAY '[escalation] Closed ticket' ticketId '(human decision)'
       END
 
@@ -302,7 +303,7 @@
             '— create sub-tickets manually via fossil ticket add'
          IF entry['notes'] \= '' THEN
             SAY '[escalation] Human notes:' entry['notes']
-         CALL .FossilHelper~ticketChange ticketId, 'status=closed'
+         .FossilHelper~ticketChange(ticketId, 'status=closed')
       END
 
       OTHERWISE DO
@@ -318,7 +319,7 @@
 
    /* Fossil commit */
    commitMsg = '[escalation] ticket:'ticketId 'action:'action
-   CALL .FossilHelper~commitAll commitMsg
+   .FossilHelper~commitAll(commitMsg)
 
    RETURN
 
