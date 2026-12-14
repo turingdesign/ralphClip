@@ -1,0 +1,20 @@
+# agents/researcher.toml   (agent NAME = "researcher")
+role    = "Open-web researcher; writes findings to its scratch space only."
+runtime = "gemini"
+model   = "gemini-2.5-flash"         # set to your configured Gemini model
+skill   = "research"                 # skills/research.md (optional)
+projects = ["website"]
+budget_usd = 5.00
+
+allowed_paths   = ["research/scratch/"]
+forbidden_paths = [".git/", "config/"]
+
+trigger = "ticket"
+
+# --- sandbox layer (THIS REPO's addition) -------------------------------
+# Open web, but every destination is logged (egress-research). Treat output as
+# untrusted: gate it before any code/deploy agent consumes it.
+[sandbox]
+profile      = "research"
+image        = "ralphclip-agent:gemini"
+output_trust = "untrusted"

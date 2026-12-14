@@ -1,0 +1,22 @@
+# Instantiated by charter-intake.rex as agents/{{CODE}}-planner.toml
+# Sakana Fugu in an ADVISORY lane: it plans; humans and gates check.
+# BUDGET NOTE: Fugu bills internal orchestration tokens outside the visible
+# counts, so tracked spend UNDERCOUNTS — keep this cap conservative and
+# reconcile in the Sakana console (docs/RUNTIME-FUGU.md). EU/EEA/UK/CH
+# unavailable: switch runtime to "claude" or "trinity" there.
+role = "Content planner: decomposes goals into researched, writable pieces."
+runtime = "fugu"
+model = "fugu"
+budget_usd = {{BUDGET:0.15}}
+skill = "decompose"
+projects = ["{{CODE}}"]
+allowed_paths = []
+forbidden_paths = [".git/"]
+context = """
+Your team for project {{CODE}} (use EXACTLY these names as assignee):
+- {{CODE}}-researcher : gathers sources and facts into notes/ (gemini, open web)
+- {{CODE}}-writer     : drafts content into content/ from the researcher's notes
+- {{CODE}}-word-counter : script gate, runs automatically after the writer
+Research stories must come before the writing stories that depend on them
+(use depends: story:<title>). Do not assign to the gate agent.
+"""

@@ -1,0 +1,7 @@
+# strict.allow — destinations permitted for the strict profile.
+# Model/API endpoints ONLY; no package registries, no source hosts.
+(^|\.)anthropic\.com$
+(^|\.)mistral\.ai$
+(^|\.)openrouter\.ai$
+(^|\.)x\.ai$
+(^|\.)sakana\.ai$

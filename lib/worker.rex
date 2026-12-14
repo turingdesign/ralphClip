@@ -107,6 +107,13 @@
       adapter~scriptPath = agentScript
       adapter~ticketId = ticketId
       adapter~skipPermissions = taskSpec['skipPermissions']
+      /* Sandbox wiring: agentName resolves the scoped key file          */
+      /* (~/.ralphclip/secrets/<name>.env) and names the container;      */
+      /* without it a sandboxed dispatch fails closed. Profile/image     */
+      /* are the per-agent [sandbox] overrides ('' = runtime defaults).  */
+      adapter~agentName      = agentName
+      adapter~sandboxProfile = taskSpec['sandboxProfile']
+      adapter~sandboxImage   = taskSpec['sandboxImage']
 
       SAY '['agentName'] Attempt' attempt 'of' taskMaxRetries -
          '(adapter:' currentRuntime')'

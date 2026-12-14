@@ -1,0 +1,19 @@
+# agents/coder-grok.toml   (agent NAME = "coder-grok")
+# Agentic coder using xAI's official Grok Build CLI (edits /work). Requires a
+# SuperGrok / X Premium Plus account (headless auth via XAI_API_KEY).
+role    = "Agentic coder using Grok Build."
+runtime = "grok"                     # in knownRuntimes; dispatches sandboxed
+# model optional — leave unset to use Grok Build's default model
+projects = ["paddockapp"]
+budget_usd = 30.00
+
+allowed_paths   = ["src/", "tests/"]
+forbidden_paths = ["vendor/", ".git/"]
+
+# The container is the safety boundary, so Grok Build runs --always-approve.
+skip_permissions = true
+trigger = "ticket"
+
+[sandbox]
+profile = "standard"
+image   = "ralphclip-agent:grok"

@@ -79,11 +79,12 @@ cp "$FIXTURE_DIR/scripts/test-noop.sh" scripts/
 chmod +x scripts/test-noop.sh
 
 # Add custom ticket fields (mirror RalphClip's schema)
-fossil ticket add-field project text 2>/dev/null || true
-fossil ticket add-field assignee text 2>/dev/null || true
-fossil ticket add-field depends text 2>/dev/null || true
-fossil ticket add-field goal_chain text 2>/dev/null || true
-fossil ticket add-field gate_type text 2>/dev/null || true
+# Fossil has no "ticket add-field"; add the columns via SQL as setup.sh does.
+for col in project goal_id goal_chain assignee depends acceptance gate_type \
+           resource expected_by outcome part_revision profile printer_id; do
+  fossil sql "ALTER TABLE ticket ADD COLUMN $col TEXT DEFAULT '';" 2>/dev/null || true
+done
+fossil sql "ALTER TABLE ticket ADD COLUMN cost_usd REAL DEFAULT 0.0;" 2>/dev/null || true
 
 # Seed a test ticket
 fossil ticket add type story \
@@ -128,9 +129,8 @@ echo ""
 #--- Test 3: No open tickets = idle ---
 echo "--- Test 3: Idle run (no tickets) ---"
 # Close the test ticket by changing its status
-fossil ticket list --format "%u" 2>/dev/null | while read -r tid; do
-  [ -z "$tid" ] && continue
-  fossil ticket change "$tid" status closed 2>/dev/null || true
+for tid in $(fossil sql "SELECT tkt_uuid FROM ticket;" 2>/dev/null | tr -d "'"); do
+  fossil ticket set "$tid" status closed >/dev/null 2>&1 || true
 done
 
 set +e

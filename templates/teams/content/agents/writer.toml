@@ -1,0 +1,9 @@
+# Instantiated by charter-intake.rex as agents/{{CODE}}-writer.toml
+role = "Writer: drafts content from research notes."
+runtime = "trinity"
+model = "trinity-mini"    # cheap scaffold default; raise to trinity-large for quality
+budget_usd = {{BUDGET:0.30}}
+skill = "write-content"
+projects = ["{{CODE}}"]
+allowed_paths = ["content/"]
+forbidden_paths = ["notes/", ".git/"]

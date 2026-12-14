@@ -1,0 +1,7 @@
+# Containerfile.fugu — Sakana Fugu via the Sakana HTTP API (non-agentic, text only).
+# Build:  podman build -t ralphclip-agent:fugu -f Containerfile.fugu .
+#
+# No CLI to install: agent-entry's 'fugu' case calls https://api.sakana.ai/v1
+# (OpenAI-compatible) with curl+jq, both from the base image. Models: 'fugu'
+# (default, latency-balanced) and 'fugu-ultra' (deep multi-step reasoning).
+FROM ralphclip-agent:base

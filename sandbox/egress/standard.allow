@@ -1,0 +1,21 @@
+# standard.allow — destinations permitted for code agents (profile: standard).
+# tinyproxy matches these (extended regex) against the destination host.
+# Trim to only the providers/registries your standard agents actually use.
+
+# --- model / API endpoints ---
+(^|\.)anthropic\.com$
+(^|\.)mistral\.ai$
+(^|\.)openrouter\.ai$
+(^|\.)x\.ai$
+(^|\.)sakana\.ai$
+(^|\.)googleapis\.com$
+
+# --- package registries (drop any you pre-bake into the image instead) ---
+(^|\.)npmjs\.org$
+(^|\.)pypi\.org$
+(^|\.)pythonhosted\.org$
+(^|\.)packagist\.org$
+
+# --- source (needed if agents clone/fetch deps) ---
+(^|\.)github\.com$
+(^|\.)githubusercontent\.com$

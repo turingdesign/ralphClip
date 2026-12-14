@@ -1,0 +1,15 @@
+# Containerfile.proxy — the egress proxy (tinyproxy on Ubuntu 24.04).
+# Built locally so you don't depend on an unvetted third-party proxy image.
+# Build:  podman build -t ralphclip-proxy:latest -f Containerfile.proxy .
+#
+# Runs as container-root in FOREGROUND. Under rootless Podman, container-root
+# maps to your unprivileged host user, so this is not privileged on the host —
+# and it makes the mounted log dir come back owned by you for auditing.
+FROM docker.io/library/ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends tinyproxy ca-certificates && \
+    apt-get clean && rm -rf /var/lib/apt/lists/* && \
+    mkdir -p /var/log/tinyproxy
+EXPOSE 8888
+ENTRYPOINT ["tinyproxy", "-d", "-c", "/etc/tinyproxy/tinyproxy.conf"]

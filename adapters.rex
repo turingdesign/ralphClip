@@ -4,7 +4,15 @@
 /*                                                                     */
 /* Normalises invocation and output parsing across all supported        */
 /* runtimes: Claude Code, Mistral Vibe, Gemini CLI, Trinity,          */
+/* Grok Build (grok), Grok HTTP API (grok-api), Sakana Fugu (fugu),   */
 /* shell scripts, ooRexx scripts, and MCP bridge (stub).              */
+/*                                                                     */
+/* SANDBOXING: all LLM runtimes dispatch through sandbox/sandbox-     */
+/* run.sh (rootless Podman, per-dispatch container, egress proxy).    */
+/* The launcher owns the real per-profile timeout; withTimeout is     */
+/* kept as an outer 1800s backstop against a hung podman client.      */
+/* Non-LLM runtimes (script/bash/rexx/oorexx) are deterministic and   */
+/* run un-sandboxed on the host by design.                            */
 /*                                                                     */
 /* Every adapter returns a standardised res Directory:              */
 /*   res['ok']            — .true / .false                         */
@@ -35,12 +43,16 @@
 ::ATTRIBUTE scriptPath GET
 ::ATTRIBUTE ticketId  GET
 ::ATTRIBUTE skipPermissions GET
+::ATTRIBUTE agentName GET
+::ATTRIBUTE sandboxProfile GET
+::ATTRIBUTE sandboxImage GET
 
 /*--------------------------------------------------------------------*/
 /* init — construct an adapter for a specific agent                    */
 /*--------------------------------------------------------------------*/
 ::METHOD init
-   EXPOSE runtime model workingDir scriptPath ticketId skipPermissions
+   EXPOSE runtime model workingDir scriptPath ticketId skipPermissions -
+          agentName sandboxProfile sandboxImage
    USE ARG runtime, model, workingDir
    /* Sanitise paths to prevent injection inside double-quoted shell args */
    workingDir = .FossilHelper~shellSafe(workingDir)
@@ -48,6 +60,9 @@
    scriptPath = ''
    ticketId = ''
    skipPermissions = 0
+   agentName = ''
+   sandboxProfile = ''
+   sandboxImage = ''
 
 ::METHOD 'scriptPath='
    EXPOSE scriptPath
@@ -61,6 +76,21 @@
 ::METHOD 'skipPermissions='
    EXPOSE skipPermissions
    USE ARG skipPermissions
+
+::METHOD 'agentName='
+   EXPOSE agentName
+   USE ARG agentName
+   agentName = .FossilHelper~shellSafe(agentName)
+
+::METHOD 'sandboxProfile='
+   EXPOSE sandboxProfile
+   USE ARG sandboxProfile
+   sandboxProfile = .FossilHelper~shellSafe(sandboxProfile)
+
+::METHOD 'sandboxImage='
+   EXPOSE sandboxImage
+   USE ARG sandboxImage
+   sandboxImage = .FossilHelper~shellSafe(sandboxImage)
 
 /*--------------------------------------------------------------------*/
 /* run — dispatch to the correct runtime, return normalised res     */
@@ -80,6 +110,13 @@
       WHEN runtime = 'gemini'       THEN res = self~runGemini(prompt)
       WHEN runtime = 'gemini-cli'   THEN res = self~runGemini(prompt)
       WHEN runtime = 'trinity'      THEN res = self~runTrinity(prompt)
+      WHEN runtime = 'grok'         THEN res = self~runGrok(prompt)
+      WHEN runtime = 'grok-build'   THEN res = self~runGrok(prompt)
+      WHEN runtime = 'grok-api'     THEN res = self~runGrokApi(prompt)
+      WHEN runtime = 'fugu'         THEN res = self~runFugu(prompt)
+      WHEN runtime = 'sakana'       THEN res = self~runFugu(prompt)
+      WHEN runtime = 'zerostack'       THEN res = self~runZerostack(prompt, 0)
+      WHEN runtime = 'zerostack-local' THEN res = self~runZerostack(prompt, 1)
       WHEN runtime = 'script'       THEN res = self~runScript(prompt)
       WHEN runtime = 'bash'         THEN res = self~runScript(prompt)
       WHEN runtime = 'rexx'         THEN res = self~runRexx(prompt)
@@ -183,26 +220,22 @@
 
 
 /*--------------------------------------------------------------------*/
-/* Claude Code adapter                                                 */
-/* Uses: claude -p --model <model> < prompt_file                      */
+/* Claude Code adapter  (SANDBOXED)                                    */
+/* Inside the container, agent-entry runs:                             */
+/*   claude -p --model $RC_MODEL [--dangerously-skip-permissions]      */
+/*     < /prompt                                                       */
 /*--------------------------------------------------------------------*/
 ::METHOD runClaude PRIVATE
-   EXPOSE model workingDir skipPermissions
+   EXPOSE model skipPermissions
    USE ARG prompt
 
    tmpFile = self~writeTempPrompt(prompt)
 
-   permFlag = ''
-   IF skipPermissions THEN permFlag = '--dangerously-skip-permissions'
+   CALL VALUE 'RC_MODEL', model, 'ENVIRONMENT'
+   IF skipPermissions THEN CALL VALUE 'RC_SKIP_PERMS', '1', 'ENVIRONMENT'
+                      ELSE CALL VALUE 'RC_SKIP_PERMS', '0', 'ENVIRONMENT'
 
-   cmdLine = 'cd "' || workingDir || '" &&' -
-             'claude -p' -
-             '--model "' || model || '"' -
-             permFlag -
-             '<' tmpFile -
-             '2>&1'
-
-   res = self~runCliCommand(cmdLine, tmpFile, 600)
+   res = self~dispatchSandboxed('claude', tmpFile, 1800)
 
    /* Claude reports cost and tokens in its output */
    res['cost']      = self~parseCostFromOutput(res['output'], 'cost: $')
@@ -212,22 +245,20 @@
 
 
 /*--------------------------------------------------------------------*/
-/* Mistral Vibe adapter                                                */
-/* Uses: vibe --prompt "..." --max-turns N --max-price $               */
+/* Mistral Vibe adapter  (SANDBOXED)                                   */
+/* Inside the container, agent-entry runs:                             */
+/*   vibe --prompt-file /prompt --max-turns N --max-price $            */
 /*--------------------------------------------------------------------*/
 ::METHOD runMistral PRIVATE
-   EXPOSE model workingDir
+   EXPOSE model
    USE ARG prompt
 
    tmpFile = self~writeTempPrompt(prompt)
 
-   cmdLine = 'cd "' || workingDir || '" &&' -
-             'vibe --prompt-file' tmpFile -
-             '--max-turns 50' -
-             '--max-price 0.50' -
-             '2>&1'
+   CALL VALUE 'RC_MAX_TURNS', '50', 'ENVIRONMENT'
+   CALL VALUE 'RC_MAX_PRICE', '0.50', 'ENVIRONMENT'
 
-   res = self~runCliCommand(cmdLine, tmpFile, 300)
+   res = self~dispatchSandboxed('mistral', tmpFile, 1800)
 
    res['cost'] = self~parseCostFromOutput(res['output'], 'Total cost: $')
    IF res['cost'] = 0 THEN
@@ -238,21 +269,21 @@
 
 
 /*--------------------------------------------------------------------*/
-/* Gemini CLI adapter                                                  */
-/* Uses: gemini -p "..." --yolo                                        */
+/* Gemini CLI adapter  (SANDBOXED)                                     */
+/* Inside the container, agent-entry runs:  gemini --yolo < /prompt    */
+/* Default profile = research (open-web egress, logged).               */
 /*--------------------------------------------------------------------*/
 ::METHOD runGemini PRIVATE
-   EXPOSE model workingDir
+   EXPOSE model
    USE ARG prompt
 
    tmpFile = self~writeTempPrompt(prompt)
 
-   cmdLine = 'cd "' || workingDir || '" &&' -
-             'gemini --yolo' -
-             '<' tmpFile -
-             '2>&1'
+   /* gemini --yolo takes no model flag; clear RC_MODEL so nothing      */
+   /* stale from a previous dispatch is forwarded into the container.   */
+   CALL VALUE 'RC_MODEL', '', 'ENVIRONMENT'
 
-   res = self~runCliCommand(cmdLine, tmpFile, 300)
+   res = self~dispatchSandboxed('gemini', tmpFile, 1800)
 
    /* Gemini doesn't report tokens — estimate from word count */
    words = WORDS(res['output'])
@@ -277,11 +308,14 @@
    RETURN 'timeout' timeoutSec cmdLine
 
 /*--------------------------------------------------------------------*/
-/* Trinity (Arcee AI) adapter                                          */
-/* Uses OpenRouter API via curl.                                       */
+/* Trinity (Arcee AI) adapter  (SANDBOXED)                             */
+/* Calls the OpenRouter API via curl+jq inside the container           */
+/* (agent-entry 'trinity' case). The key never appears on the host     */
+/* command line or in a host temp file. Output is the raw JSON         */
+/* response, parsed below exactly as before.                           */
 /*--------------------------------------------------------------------*/
 ::METHOD runTrinity PRIVATE
-   EXPOSE model workingDir
+   EXPOSE model
    USE ARG prompt
 
    tmpFile = self~writeTempPrompt(prompt)
@@ -293,18 +327,9 @@
       OTHERWISE orModel = 'arcee-ai/' || model
    END
 
-   cmdLine = 'cd "' || workingDir || '" &&' -
-      'printf "header = \\"Authorization: Bearer %s\\"" "$OPENROUTER_API_KEY"' -
-      '>' tmpFile'.hdr &&' -
-      'curl -s https://openrouter.ai/api/v1/chat/completions' -
-      '-K' tmpFile'.hdr' -
-      '-H "Content-Type: application/json"' -
-      '-d "$(jq -n --arg model "' || orModel || '"' -
-      '--rawfile prompt' tmpFile -
-      "'{model: $model, messages: [{role: ""user"", content: $prompt}], max_tokens: 16000}')" -
-      '2>&1; rm -f' tmpFile'.hdr'
+   CALL VALUE 'RC_MODEL', orModel, 'ENVIRONMENT'
 
-   cmdLine = self~withTimeout(cmdLine, 600)
+   cmdLine = self~withTimeout(self~sandboxInvocation('trinity', tmpFile), 1800)
 
    CALL TIME 'R'
    ADDRESS SYSTEM cmdLine WITH OUTPUT STEM out.
@@ -358,6 +383,325 @@
    res['cost'] = cost
    CALL SysFileDelete tmpFile
    RETURN res
+
+
+/*--------------------------------------------------------------------*/
+/* Grok Build adapter  (SANDBOXED, runtime names 'grok'/'grok-build')  */
+/* Official xAI Grok Build CLI, agentic (edits /work). The container   */
+/* is the safety boundary, so agent-entry runs it --always-approve.    */
+/*--------------------------------------------------------------------*/
+::METHOD runGrok PRIVATE
+   EXPOSE model
+   USE ARG prompt
+
+   tmpFile = self~writeTempPrompt(prompt)
+
+   /* Grok Build defaults to its own model. Always set RC_MODEL — an    */
+   /* empty value clears any stale model from a previous dispatch in    */
+   /* this process (sandbox-run.sh only forwards non-empty vars), so a  */
+   /* Claude model name can never leak into a Grok container.           */
+   CALL VALUE 'RC_MODEL', model, 'ENVIRONMENT'
+
+   res = self~dispatchSandboxed('grok', tmpFile, 1800)
+
+   /* Grok Build doesn't emit a machine-readable cost line, so estimate */
+   /* from output volume (same approach as the Gemini adapter).         */
+   words = WORDS(res['output'])
+   res['token_out'] = TRUNC(words * 1.3)
+   res['token_in']  = 0
+   res['cost'] = self~estimateTokenCost(res['output'], 0.000015)
+   RETURN res
+
+
+/*--------------------------------------------------------------------*/
+/* Grok HTTP API adapter  (SANDBOXED, runtime name 'grok-api')         */
+/* Non-agentic: calls the xAI API (https://api.x.ai/v1, OpenAI-        */
+/* compatible) via curl+jq inside the container (agent-entry           */
+/* 'grok-api' case). Text in, text out — good for review/QA agents     */
+/* that only need a key (no Grok Build subscription). Output is the    */
+/* raw JSON response, parsed the same way as Trinity.                  */
+/*--------------------------------------------------------------------*/
+::METHOD runGrokApi PRIVATE
+   EXPOSE model
+   USE ARG prompt
+
+   tmpFile = self~writeTempPrompt(prompt)
+
+   IF model = '' THEN model = 'grok-4.3'
+   CALL VALUE 'RC_MODEL', model, 'ENVIRONMENT'
+
+   cmdLine = self~withTimeout(self~sandboxInvocation('grok-api', tmpFile), 1800)
+
+   CALL TIME 'R'
+   ADDRESS SYSTEM cmdLine WITH OUTPUT STEM out.
+   shellRc = RC
+   elapsed = TIME('E')
+
+   rawOutput = self~stemToString(out.)
+   durationMs = TRUNC(elapsed * 1000)
+
+   output = self~extractJsonField(rawOutput, 'content')
+   IF output = '' THEN output = rawOutput
+
+   tokenOut = self~extractJsonField(rawOutput, 'completion_tokens')
+   tokenIn  = self~extractJsonField(rawOutput, 'prompt_tokens')
+   IF \DATATYPE(tokenOut, 'W') THEN tokenOut = 0
+   IF \DATATYPE(tokenIn, 'W') THEN tokenIn = 0
+
+   /* Cost ESTIMATE — verify against current xAI pricing and adjust.    */
+   /* Defaults below assume ~$3 / $15 per 1M input/output tokens; any   */
+   /* '-fast'/'mini' variant is billed lower.                           */
+   SELECT
+      WHEN POS('fast', model) > 0 | POS('mini', model) > 0 THEN
+         cost = FORMAT(tokenIn * 0.0000002 + tokenOut * 0.0000005,, 6)
+      OTHERWISE
+         cost = FORMAT(tokenIn * 0.000003 + tokenOut * 0.000015,, 6)
+   END
+
+   apiError = self~extractJsonField(rawOutput, 'error')
+
+   IF shellRc = 0 & apiError = '' THEN DO
+      semantic = self~classifyOutputQuality(output)
+      IF semantic \= '' THEN
+         res = self~makeResult(.false, 'semantic', -
+                     'Suspiciously short or empty output', output, -
+                     durationMs, tokenIn, tokenOut)
+      ELSE
+         res = self~makeResult(.true, .nil, '', output, -
+                     durationMs, tokenIn, tokenOut)
+   END
+   ELSE DO
+      IF apiError \= '' THEN DO
+         errClass = self~classifyShellError(0, apiError)
+         res = self~makeResult(.false, errClass, apiError, rawOutput, -
+                     durationMs, tokenIn, tokenOut)
+      END
+      ELSE DO
+         errClass = self~classifyShellError(shellRc, rawOutput)
+         errMsg = self~firstErrorLine(rawOutput)
+         res = self~makeResult(.false, errClass, errMsg, rawOutput, -
+                     durationMs, tokenIn, tokenOut)
+      END
+   END
+
+   res['cost'] = cost
+   CALL SysFileDelete tmpFile
+   RETURN res
+
+
+/*--------------------------------------------------------------------*/
+/* Sakana Fugu adapter  (SANDBOXED, runtime names 'fugu'/'sakana')     */
+/* Non-agentic: calls the Sakana API (https://api.sakana.ai/v1,        */
+/* OpenAI-compatible chat completions) via curl+jq inside the          */
+/* container (agent-entry 'fugu' case). Fugu is a learned multi-agent  */
+/* orchestration system exposed as one model: models 'fugu' (default,  */
+/* latency-balanced) and 'fugu-ultra' (deep multi-step reasoning).     */
+/*                                                                     */
+/* GOVERNANCE CAVEATS (documented in docs/RUNTIME-FUGU.md):            */
+/* 1. Fugu bills ORCHESTRATION tokens (internal agent-to-agent work)   */
+/*    at standard rates, reported OUTSIDE usage.prompt_tokens /        */
+/*    completion_tokens. The cost computed below therefore UNDER-      */
+/*    COUNTS real spend — reconcile against the Sakana console.        */
+/* 2. Fugu's internal routing is opaque and non-deterministic, which   */
+/*    is in tension with RalphClip's determinism/auditability goals.   */
+/*    Prefer it for advisory lanes (planning, review) whose output is  */
+/*    checked by deterministic gates, not for unreviewed actuation.    */
+/*--------------------------------------------------------------------*/
+::METHOD runFugu PRIVATE
+   EXPOSE model
+   USE ARG prompt
+
+   tmpFile = self~writeTempPrompt(prompt)
+
+   IF model = '' THEN model = 'fugu'
+   CALL VALUE 'RC_MODEL', model, 'ENVIRONMENT'
+
+   cmdLine = self~withTimeout(self~sandboxInvocation('fugu', tmpFile), 1800)
+
+   CALL TIME 'R'
+   ADDRESS SYSTEM cmdLine WITH OUTPUT STEM out.
+   shellRc = RC
+   elapsed = TIME('E')
+
+   rawOutput = self~stemToString(out.)
+   durationMs = TRUNC(elapsed * 1000)
+
+   output = self~extractJsonField(rawOutput, 'content')
+   IF output = '' THEN output = rawOutput
+
+   tokenOut = self~extractJsonField(rawOutput, 'completion_tokens')
+   tokenIn  = self~extractJsonField(rawOutput, 'prompt_tokens')
+   IF \DATATYPE(tokenOut, 'W') THEN tokenOut = 0
+   IF \DATATYPE(tokenIn, 'W') THEN tokenIn = 0
+
+   /* Cost from visible in/out tokens only. fugu-ultra launch pricing   */
+   /* (June 2026): $5 / $30 per 1M in/out at standard context — verify  */
+   /* against the Sakana console before trusting budgets. Standard      */
+   /* 'fugu' per-token rates were not verifiable at authoring time, so  */
+   /* it deliberately prices at 0 here — set                            */
+   /* [cost_per_million_tokens.fugu] in company.toml once confirmed.    */
+   /* Either way this EXCLUDES orchestration tokens (see caveat above). */
+   IF POS('ultra', model) > 0 THEN
+      cost = FORMAT(tokenIn * 0.000005 + tokenOut * 0.00003,, 6)
+   ELSE
+      cost = 0
+
+   apiError = self~extractJsonField(rawOutput, 'error')
+
+   IF shellRc = 0 & apiError = '' THEN DO
+      semantic = self~classifyOutputQuality(output)
+      IF semantic \= '' THEN
+         res = self~makeResult(.false, 'semantic', -
+                     'Suspiciously short or empty output', output, -
+                     durationMs, tokenIn, tokenOut)
+      ELSE
+         res = self~makeResult(.true, .nil, '', output, -
+                     durationMs, tokenIn, tokenOut)
+   END
+   ELSE DO
+      IF apiError \= '' THEN DO
+         errClass = self~classifyShellError(0, apiError)
+         res = self~makeResult(.false, errClass, apiError, rawOutput, -
+                     durationMs, tokenIn, tokenOut)
+      END
+      ELSE DO
+         errClass = self~classifyShellError(shellRc, rawOutput)
+         errMsg = self~firstErrorLine(rawOutput)
+         res = self~makeResult(.false, errClass, errMsg, rawOutput, -
+                     durationMs, tokenIn, tokenOut)
+      END
+   END
+
+   res['cost'] = cost
+   CALL SysFileDelete tmpFile
+   RETURN res
+
+
+/*--------------------------------------------------------------------*/
+/* zerostack adapter  (SANDBOXED; runtimes 'zerostack' and             */
+/* 'zerostack-local'). Minimal Rust coding agent (GPL-3, invoked as a  */
+/* separate process) that edits /work with its own file/bash tools.    */
+/* LIVE-verified contract (v1.7.1 static binary, mock provider):       */
+/* model text alone on stdout, diagnostics on stderr, exit 0/1,        */
+/* fail-closed on a missing key, 3 retries on provider errors.         */
+/*                                                                     */
+/* 'zerostack'       -> cloud provider (default openrouter), standard  */
+/*                      profile. Cost is ESTIMATED from output volume  */
+/*                      (the CLI prints no usage in -p mode).          */
+/* 'zerostack-local' -> Ollama at rc-ollama on the egress-local        */
+/*                      internal network ('local' profile): no key,    */
+/*                      no internet, and genuinely zero token cost.    */
+/*                      Requires sandbox/setup-local-llm.sh once.      */
+/*--------------------------------------------------------------------*/
+::METHOD runZerostack PRIVATE
+   EXPOSE model
+   USE ARG prompt, isLocal
+
+   tmpFile = self~writeTempPrompt(prompt)
+
+   /* Always set RC_MODEL (empty clears any stale value; the launcher   */
+   /* only forwards non-empty vars). Local lane defaults to llama3.1    */
+   /* inside agent-entry when unset.                                    */
+   CALL VALUE 'RC_MODEL', model, 'ENVIRONMENT'
+   IF isLocal THEN CALL VALUE 'RC_ZS_PROVIDER', '', 'ENVIRONMENT'
+   ELSE CALL VALUE 'RC_ZS_PROVIDER', 'openrouter', 'ENVIRONMENT'
+
+   IF isLocal THEN res = self~dispatchSandboxed('zerostack-local', tmpFile, 2100)
+   ELSE res = self~dispatchSandboxed('zerostack', tmpFile, 1800)
+
+   words = WORDS(res['output'])
+   res['token_out'] = TRUNC(words * 1.3)
+   res['token_in']  = 0
+   IF isLocal THEN res['cost'] = 0
+   ELSE res['cost'] = self~estimateTokenCost(res['output'], 0.000002)
+   RETURN res
+
+
+/*--------------------------------------------------------------------*/
+/* dispatchSandboxed — run an LLM dispatch through the Podman sandbox. */
+/* runCliCommand applies withTimeout as the outer backstop; the        */
+/* launcher's per-profile timeout is the real kill switch.             */
+/*--------------------------------------------------------------------*/
+::METHOD dispatchSandboxed PRIVATE
+   USE ARG rt, tmpFile, backstop
+   cmdLine = self~sandboxInvocation(rt, tmpFile)
+   RETURN self~runCliCommand(cmdLine, tmpFile, backstop)
+
+
+/*--------------------------------------------------------------------*/
+/* sandboxInvocation — build the sandbox/sandbox-run.sh command line.  */
+/* Resolves image/profile/agent from the setters with runtime-based    */
+/* defaults. Launcher path: RALPHCLIP_SANDBOX_BIN if set, else         */
+/* $RALPHCLIP_HOME/sandbox/sandbox-run.sh (orchestrate.rex exports     */
+/* RALPHCLIP_HOME), else repo-relative as a last resort. A missing     */
+/* launcher fails the dispatch — never a silent un-sandboxed run.      */
+/*--------------------------------------------------------------------*/
+::METHOD sandboxInvocation PRIVATE
+   EXPOSE workingDir agentName sandboxProfile sandboxImage
+   USE ARG rt, tmpFile
+
+   image = sandboxImage
+   IF image = '' THEN DO
+      image = 'ralphclip-agent:' || rt
+      /* both zerostack lanes share one image */
+      IF rt = 'zerostack-local' THEN image = 'ralphclip-agent:zerostack'
+   END
+
+   profile = sandboxProfile
+   IF profile = '' THEN profile = self~defaultProfile(rt)
+
+   agent = agentName
+   IF agent = '' THEN agent = rt
+
+   /* Tell sandbox-run.sh which host key var to pass through if there   */
+   /* is no per-agent secret file (~/.ralphclip/secrets/<agent>.env).   */
+   CALL VALUE 'RC_PASSENV', self~providerEnvVar(rt), 'ENVIRONMENT'
+
+   script = VALUE('RALPHCLIP_SANDBOX_BIN', , 'ENVIRONMENT')
+   IF script = '' THEN DO
+      home = VALUE('RALPHCLIP_HOME', , 'ENVIRONMENT')
+      IF home \= '' THEN script = home || '/sandbox/sandbox-run.sh'
+      ELSE script = 'sandbox/sandbox-run.sh'
+   END
+
+   RETURN 'bash "' || script || '"' agent rt image -
+          '"' || workingDir || '"' tmpFile profile
+
+
+/*--------------------------------------------------------------------*/
+/* defaultProfile — runtime-based default when no per-agent override.  */
+/* gemini browses the open web (research); trinity and grok-api are    */
+/* API-only (strict); agentic code runtimes get standard.              */
+/*--------------------------------------------------------------------*/
+::METHOD defaultProfile PRIVATE
+   USE ARG rt
+   SELECT
+      WHEN rt = 'gemini'   THEN RETURN 'research'
+      WHEN rt = 'trinity'  THEN RETURN 'strict'
+      WHEN rt = 'grok-api' THEN RETURN 'strict'
+      WHEN rt = 'fugu'     THEN RETURN 'strict'
+      WHEN rt = 'zerostack-local' THEN RETURN 'local'
+      OTHERWISE RETURN 'standard'
+   END
+
+
+/*--------------------------------------------------------------------*/
+/* providerEnvVar — host env var holding the key for a runtime, used   */
+/* as the fallback when no scoped per-agent secret file is present.    */
+/*--------------------------------------------------------------------*/
+::METHOD providerEnvVar PRIVATE
+   USE ARG rt
+   SELECT
+      WHEN rt = 'claude'   THEN RETURN 'ANTHROPIC_API_KEY'
+      WHEN rt = 'mistral'  THEN RETURN 'MISTRAL_API_KEY'
+      WHEN rt = 'gemini'   THEN RETURN 'GEMINI_API_KEY'
+      WHEN rt = 'trinity'  THEN RETURN 'OPENROUTER_API_KEY'
+      WHEN rt = 'grok'     THEN RETURN 'XAI_API_KEY'
+      WHEN rt = 'grok-api' THEN RETURN 'XAI_API_KEY'
+      WHEN rt = 'fugu'     THEN RETURN 'SAKANA_API_KEY'
+      WHEN rt = 'zerostack' THEN RETURN 'OPENROUTER_API_KEY'
+      OTHERWISE RETURN ''
+   END
 
 
 /*--------------------------------------------------------------------*/

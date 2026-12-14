@@ -1,0 +1,10 @@
+# Instantiated by charter-intake.rex as agents/{{CODE}}-researcher.toml
+role = "Researcher: gathers sources and writes structured notes."
+runtime = "gemini"
+budget_usd = {{BUDGET:0.05}}
+skill = "research"
+projects = ["{{CODE}}"]
+allowed_paths = ["notes/"]
+forbidden_paths = ["content/", ".git/"]
+# Default sandbox profile for gemini is 'research' (open web, every
+# destination logged) — audit: ~/.ralphclip/logs/egress-research/

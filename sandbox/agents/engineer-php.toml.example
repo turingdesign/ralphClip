@@ -1,0 +1,25 @@
+# agents/engineer-php.toml   (agent NAME = filename, "engineer-php")
+# RalphClip agent config is FLAT top-level keys — no [agent] section.
+
+role    = "PHP/WordPress engineer"
+runtime = "mistral"
+model   = "devstral-2"
+skill   = "implement-php"            # skills/implement-php.md
+projects = ["paddockapp"]            # project codes from company.toml [projects.*]
+budget_usd = 40.00
+
+# Scope (RalphClip soft-scope; enforced by the scope-auditor gate + prompt)
+allowed_paths   = ["includes/", "tests/"]
+forbidden_paths = ["vendor/", ".git/", "config/production.php"]
+
+skip_permissions = false
+trigger = "ticket"
+
+# --- sandbox layer (THIS REPO's addition) -------------------------------
+# Read by adapters.rex sandbox dispatch. Requires the orchestrate.rex hook in
+# docs/INTEGRATION.md; stock RalphClip ignores this section. /work = the agent's
+# resolved working_dir (project working_dir from company.toml); allowed_paths
+# remains the soft-scope within it.
+[sandbox]
+profile = "standard"
+image   = "ralphclip-agent:mistral"

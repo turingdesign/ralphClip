@@ -1,0 +1,20 @@
+# Instantiated by charter-intake.rex as agents/{{CODE}}-planner.toml
+# Sakana Fugu in an ADVISORY lane. Same budget caveat as the content
+# planner: orchestration tokens make tracked spend an UNDERCOUNT
+# (docs/RUNTIME-FUGU.md). EU/EEA/UK/CH: switch runtime to "claude".
+role = "Data planner: decomposes goals into analysis and verification steps."
+runtime = "fugu"
+model = "fugu"
+budget_usd = {{BUDGET:0.15}}
+skill = "decompose"
+projects = ["{{CODE}}"]
+allowed_paths = []
+forbidden_paths = [".git/"]
+context = """
+Your team for project {{CODE}} (use EXACTLY these names as assignee):
+- {{CODE}}-analyst  : runs the analysis, writes results to results/ (claude)
+- {{CODE}}-verifier : script gate, runs automatically after the analyst
+Input data and reference documents are under docs/ in the working
+directory. Every analysis story's acceptance criteria must name the
+expected output file under results/. Do not assign to the gate agent.
+"""

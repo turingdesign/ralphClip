@@ -1,0 +1,8 @@
+# Containerfile.mistral — Mistral "Vibe" runtime.
+# Build:  podman build -t ralphclip-agent:mistral -f Containerfile.mistral .
+FROM ralphclip-agent:base
+USER root
+# TODO: replace with the real install for your Mistral Vibe CLI and PIN the version.
+# RUN curl -fsSL https://<vibe-install-url> | bash -s -- --version X.Y.Z
+RUN echo "TODO: install the Mistral Vibe CLI in this image" >&2 && exit 1
+USER agent

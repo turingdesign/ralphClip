@@ -1,0 +1,15 @@
+# agents/coder-local.toml   (agent NAME = "coder-local")
+# THE OFFLINE LANE: zerostack + Ollama at rc-ollama. No API key, no internet
+# route from the container, zero token cost. Provision once with
+# sandbox/setup-local-llm.sh; see docs/RUNTIME-ZEROSTACK.md.
+# Best for small well-specified stories, mechanical edits, and work where
+# data must not leave the machine — gate it with real lint/test scripts.
+role = "Engineer: implements small stories fully locally."
+runtime = "zerostack-local"
+model = "llama3.1"                   # must be pulled into rc-ollama
+budget_usd = 0.00
+skill = "implement"
+projects = ["myproject"]
+allowed_paths = ["src/", "tests/"]
+forbidden_paths = [".git/"]
+# [sandbox] profile is 'local' automatically; image ralphclip-agent:zerostack

@@ -1,0 +1,10 @@
+# Containerfile.claude — Claude Code runtime.
+# Build:  podman build -t ralphclip-agent:claude -f Containerfile.claude .
+# Pinning the CLI version here ALSO pins the agent runtime — rebuilding is a
+# versioned, rollback-able event (closes part of the earlier "no eval for
+# runtime changes" gap).
+FROM ralphclip-agent:base
+USER root
+# TODO: pin to the version you've validated.
+RUN npm install -g @anthropic-ai/claude-code@latest
+USER agent

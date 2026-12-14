@@ -1,0 +1,18 @@
+# RalphClip batch intake — ONE job per line, pipe-delimited.
+#
+#   project | agent | type | priority | title | spec
+#
+#   project  : project name            (-> ticket subsystem/project field)
+#   agent    : handling agent name      (-> ticket assignee field)
+#   type     : governance type/tag      (decides open vs awaiting-approval)
+#   priority : 1-5 (5 = highest)        (-> ticket priority; default 3)
+#   title    : short ticket title
+#   spec     : task description/prompt; use @path to load a file as the spec
+#
+# Blank lines and lines starting with # are ignored.
+# Rename/copy this file to something like jobs.txt to have it picked up.
+
+paddockapp | engineer-php   | code     | 3 | Add CSV export to results page | @specs/csv-export.md
+paddockapp | reviewer-grok  | review   | 2 | Review the auth refactor       | Check src/auth for security issues; report findings, do not edit.
+website    | researcher     | research | 1 | Survey competitor pricing      | Summarize pricing of the top 5 competitors into research/scratch/pricing.md
+ops        | deployer       | deploy   | 5 | Ship v1.2 to staging           | Deploy current main to staging and run smoke tests.

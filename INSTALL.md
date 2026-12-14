@@ -108,6 +108,37 @@ Available models:
 
 Trinity weights are also available on Hugging Face (Apache 2.0) for self-hosting.
 
+### Sakana Fugu — via the Sakana API
+```bash
+# No CLI binary needed — Fugu is accessed via the Sakana HTTP API.
+# Create a key at https://console.sakana.ai (shown once — store it securely).
+# NOT available in the EU/EEA, UK, or Switzerland at launch.
+export SAKANA_API_KEY="your-key-here"
+
+# Test it works:
+curl -s https://api.sakana.ai/v1/chat/completions \
+  -H "Authorization: Bearer $SAKANA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"fugu","messages":[{"role":"user","content":"Hello"}]}' \
+  | jq '.choices[0].message.content'
+```
+
+Available models:
+- `fugu` — latency-balanced default for everyday planning/review work.
+- `fugu-ultra` — deep multi-step reasoning; slower and markedly more expensive
+  (bills internal orchestration tokens — see docs/RUNTIME-FUGU.md before
+  setting budgets).
+
+### zerostack — and the fully local lane
+```bash
+# No host install needed: the pinned static binary is baked into the sandbox
+# image (ralphclip-agent:zerostack) by sandbox/setup-sandbox.sh.
+# Cloud lane: just set OPENROUTER_API_KEY (or a scoped per-agent key file).
+# Offline lane (no key, no internet, no token cost):
+cd sandbox && ./setup-local-llm.sh llama3.1
+```
+See docs/RUNTIME-ZEROSTACK.md.
+
 ## 4. Supporting Tools
 
 These are optional but used by the example script agents:
@@ -202,4 +233,7 @@ rexx ~/ralphclip/add-project.rex             # add a new project
 rexx ~/ralphclip/add-agent.rex               # add a new agent
 ```
 
-See the [Tutorial](docs/TUTORIAL.md) for a full walkthrough.
+New to the system? Follow [Getting Started](docs/GETTING-STARTED.md) for a
+checkpointed path with verification tests and starter exercises, then the
+[Tutorial](docs/TUTORIAL.md) for a full company walkthrough and the
+[Project Guide](docs/PROJECT-GUIDE.md) for projects and file/context wiring.

@@ -1,0 +1,20 @@
+# Containerfile.zerostack — zerostack coding agent (github.com/gi-dellav/zerostack).
+# Build:  podman build -t ralphclip-agent:zerostack -f Containerfile.zerostack .
+#
+# A ~9MB static Rust binary; agentic (edits /work with its own file/bash tools).
+# Pinned to the v1.7.1 static musl release, hash-verified — LIVE-verified to run
+# on this Ubuntu 24 base and to satisfy the adapter contract (model text alone
+# on stdout, diagnostics on stderr, exit 0/1). Bump the tag AND the sha256
+# together when upgrading. GPL-3 binary invoked as a separate process (mere
+# aggregation; no linking).
+FROM ralphclip-agent:base
+USER root
+ARG ZS_VERSION=v1.7.1
+ARG ZS_SHA256=395b7cf72913983b7ae00e09c8e18b1c62a397dd2a1e9e89a8702ea216c72099
+RUN curl -fsSL -o /tmp/zs.tar.gz \
+      "https://github.com/gi-dellav/zerostack/releases/download/${ZS_VERSION}/zerostack-x86_64-unknown-linux-musl.tar.gz" && \
+    echo "${ZS_SHA256}  /tmp/zs.tar.gz" | sha256sum -c - && \
+    tar xzf /tmp/zs.tar.gz -C /tmp && \
+    install -m 0755 /tmp/zerostack-x86_64-unknown-linux-musl /usr/local/bin/zerostack && \
+    rm -f /tmp/zs.tar.gz /tmp/zerostack-x86_64-unknown-linux-musl
+USER agent

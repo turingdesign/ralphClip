@@ -4,7 +4,7 @@
 /*                                                                     */
 /* Walks through multi-project, multi-agent setup with skill           */
 /* assignment, budget allocation, governance rules, and quality gates. */
-/* Produces company.toml + agents/*.toml + wired skills.               */
+/* Produces company.toml + agents/<name>.toml + wired skills.         */
 /*                                                                     */
 /* Usage: rexx /path/to/ralphclip/setup-wizard.rex                    */
 /* Run from inside an existing Fossil workspace (after setup.sh).     */
