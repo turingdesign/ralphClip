@@ -1,0 +1,8 @@
+# Instantiated by charter-intake.rex as agents/{{CODE}}-word-counter.toml
+# STUB GATE: passes trivially until you set real thresholds in the script.
+role = "Word-count gate"
+runtime = "script"
+script = "scripts/{{CODE}}-wordcount.sh"
+budget_usd = 0.00
+trigger = "after:{{CODE}}-writer"
+projects = ["{{CODE}}"]

@@ -1,0 +1,20 @@
+# agents/data-analyst.toml   (agent NAME = "data-analyst")
+role    = "Data analyst; explores datasets and writes reports."
+runtime = "claude"
+model   = "claude-sonnet-4-6"        # set to your configured Claude model
+skill   = "analyze-data"             # skills/analyze-data.md
+projects = ["paddockapp"]
+budget_usd = 20.00
+
+allowed_paths   = ["data/", "reports/"]
+forbidden_paths = [".git/", "config/"]
+
+skip_permissions = false
+trigger = "ticket"
+
+# --- sandbox layer (THIS REPO's addition) -------------------------------
+# Uses the analyst image (base + python3 + pandas/numpy/matplotlib pre-baked,
+# so it stays on the standard egress allowlist).
+[sandbox]
+profile = "standard"
+image   = "ralphclip-agent:analyst"

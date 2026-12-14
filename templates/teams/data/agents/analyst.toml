@@ -1,0 +1,14 @@
+# Instantiated by charter-intake.rex as agents/{{CODE}}-analyst.toml
+role = "Data analyst: transforms and analyses project data."
+runtime = "claude"
+model = "sonnet"          # CLI alias; pin a full model string if preferred
+budget_usd = {{BUDGET:0.50}}
+skill = "analyze-data"
+projects = ["{{CODE}}"]
+allowed_paths = ["results/", "scripts/", "notes/"]
+forbidden_paths = ["docs/", ".git/"]   # inputs are read-only by policy
+
+# Needs Python? Build the derived analyst image (uncomment its line in
+# sandbox/setup-sandbox.sh, run it), then uncomment:
+# [sandbox]
+# image = "ralphclip-agent:analyst"

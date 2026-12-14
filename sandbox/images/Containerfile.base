@@ -1,0 +1,23 @@
+# Containerfile.base — common base for all LLM agent images (Ubuntu 24.04).
+# Build:  podman build -t ralphclip-agent:base -f Containerfile.base .
+FROM docker.io/library/ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Ubuntu 24.04 ships a default 'ubuntu' user at uid 1000 — remove it so we can
+# claim 1000 for our agent user (keeps --userns keep-id mapping clean).
+RUN userdel -r ubuntu 2>/dev/null || true; \
+    apt-get update && \
+    apt-get install -y --no-install-recommends \
+        ca-certificates curl git ripgrep jq && \
+    curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && \
+    apt-get install -y --no-install-recommends nodejs && \
+    apt-get clean && rm -rf /var/lib/apt/lists/* && \
+    useradd -m -u 1000 -s /bin/bash agent
+
+COPY agent-entry /usr/local/bin/agent-entry
+RUN chmod 0755 /usr/local/bin/agent-entry
+
+USER agent
+ENV HOME=/home/agent
+WORKDIR /work
+ENTRYPOINT ["/usr/local/bin/agent-entry"]

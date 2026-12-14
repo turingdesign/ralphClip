@@ -336,7 +336,7 @@ Your browser opens to a page showing:
 
 ## Next Steps
 
-- **Add a project:** `rexx /path/to/ralphclip/add-project.rex` — interactive, appends to existing config
+- **Add a project:** `rexx /path/to/ralphclip/add-project.rex` — interactive, appends to existing config; see [PROJECT-GUIDE.md](PROJECT-GUIDE.md) for the full picture of projects and how files/context reach agents
 - **Add an agent:** `rexx /path/to/ralphclip/add-agent.rex` — interactive, with skill browser and runtime detection
 - Browse the [Skills Library](../skills/README.md) — 26 reusable skills across marketing, WordPress, Vue/PWA, and general development
 - Write ooRexx agents for custom analysis — see [Creating ooRexx Agents](CREATING-AGENTS.md)

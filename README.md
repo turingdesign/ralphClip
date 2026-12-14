@@ -34,9 +34,20 @@ Everything runs locally. The entire "company" lives in a single Fossil SCM repos
 |---------|--------|----------|------|
 | Claude Code | `claude` | Architecture, strategy, creative writing | $$$ |
 | Mistral Vibe | `vibe` | Code implementation, refactoring | $$ |
+| Grok Build | `grok` | Agentic coding that edits files (xAI CLI) | $$ |
+| Grok API | via xAI HTTP API | Review/QA, text-only (key only, no subscription) | $ |
+| Sakana Fugu | via Sakana HTTP API | Planning, decomposition, multi-step review (multi-agent orchestrator; advisory lanes) | $$ |
+| zerostack | 9MB Rust CLI | Agentic coding via OpenRouter/etc | $ |
+| zerostack-local | zerostack + Ollama | Fully offline agentic coding — no key, no internet, no token cost | Free |
 | Trinity Large | via OpenRouter API | Agent reasoning, decomposition, long-horizon tasks | $ |
 | Trinity Mini | via OpenRouter API | QA review, bulk content, social media, structured output | ¢ |
 | Gemini CLI | `gemini` | Research, SEO, documentation | Free tier |
+
+All LLM runtimes dispatch inside a rootless **Podman sandbox** — per-dispatch
+container, read-only rootfs, dropped capabilities, scoped `/work` mount,
+per-profile egress allowlist, scoped API keys, hard timeout. One-time setup:
+`sandbox/setup-sandbox.sh`, then prove it with `sandbox/verify-sandbox.sh`.
+See [Sandbox Architecture](docs/SANDBOX-ARCHITECTURE.md).
 
 Non-AI runtimes (no install needed):
 
@@ -44,6 +55,8 @@ Non-AI runtimes (no install needed):
 |---------|---------|------|
 | `script` | Shell scripts — linting, testing, builds, deploys | Free |
 | `rexx` | ooRexx scripts — analysis, metrics, invoicing, auditing | Free |
+
+Non-LLM runtimes are deterministic and run un-sandboxed on the host by design.
 
 ## Quick Start
 
@@ -116,11 +129,20 @@ my-company/
 ## Documentation
 
 - [Installation](INSTALL.md) — prerequisites, verification, first run
+- [Getting Started](docs/GETTING-STARTED.md) — checkpointed setup, isolation tests, graduated first exercises
 - [Architecture Overview](docs/ARCHITECTURE.md) — how the pieces fit together
 - [Tutorial: Your First Company](docs/TUTORIAL.md) — step-by-step walkthrough
+- [Project Guide](docs/PROJECT-GUIDE.md) — set up projects; get files & context to agents
+- [Charter Intake](docs/CHARTER-INTAKE.md) — wiki-page charters → approved, provisioned, ticketed projects
 - [Creating ooRexx Agents](docs/CREATING-AGENTS.md) — write your own analysis agents
 - [Governance Model](docs/GOVERNANCE.md) — budgets, approvals, gates, rollback, escalation
 - [TOML Configuration Reference](docs/CONFIG-REFERENCE.md) — every config option explained
+- [Sandbox Architecture](docs/SANDBOX-ARCHITECTURE.md) — Podman isolation, egress profiles, scoped keys
+- [Adding Sandboxed Agents](docs/ADDING-SANDBOXED-AGENTS.md) — step-by-step with a worked example
+- [Runtime: Sakana Fugu](docs/RUNTIME-FUGU.md) — API facts, cost caveats, when (not) to use it
+- [Runtime: zerostack](docs/RUNTIME-ZEROSTACK.md) — minimal Rust agent + the fully offline local-LLM lane
+- [Batch Intake](docs/BATCH-INTAKE.md) — drop-file of jobs → one governed ticket each
+- [Output Records & Search](docs/OUTPUT-AND-SEARCH.md) — versioned, full-text-searchable run artifacts
 - [Skills Library](skills/README.md) — 24 reusable prompt skills across marketing, WordPress, Vue/PWA, and general development
 
 ## CLI Usage

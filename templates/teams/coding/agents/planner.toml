@@ -1,0 +1,17 @@
+# Instantiated by charter-intake.rex as agents/{{CODE}}-planner.toml
+role = "Planner: decomposes goal epics into implementable stories."
+runtime = "claude"
+model = "sonnet"          # Claude Code CLI alias; pin a full model string if preferred
+budget_usd = {{BUDGET:0.20}}
+skill = "decompose"
+projects = ["{{CODE}}"]
+allowed_paths = []        # planner reads; workers write
+forbidden_paths = [".git/"]
+context = """
+Your team for project {{CODE}} (use EXACTLY these names as assignee):
+- {{CODE}}-engineer  : implements code (mistral)
+- {{CODE}}-linter    : script gate, runs automatically after the engineer
+- {{CODE}}-test-runner : script gate, runs automatically after the linter
+Assign implementation stories to {{CODE}}-engineer. Do not assign to the
+gate agents; they trigger themselves.
+"""

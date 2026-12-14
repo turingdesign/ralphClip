@@ -1,0 +1,16 @@
+# agents/reviewer-grok.toml   (agent NAME = "reviewer-grok")
+# Non-agentic Grok reviewer via the xAI HTTP API (text in, text out). Only needs
+# an API key — no Grok Build subscription. Reports findings; never edits.
+role    = "Code reviewer; reports findings, makes no edits."
+runtime = "grok-api"                 # in knownRuntimes; dispatches sandboxed
+model   = "grok-4.3"
+projects = ["paddockapp"]
+budget_usd = 10.00
+
+allowed_paths   = []                 # read-only reviewer
+forbidden_paths = [".git/"]
+
+trigger = "ticket"
+
+# [sandbox] table optional — grok-api defaults to profile "strict"
+# (model endpoints only) and image "ralphclip-agent:grok-api".

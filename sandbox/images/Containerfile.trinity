@@ -1,0 +1,7 @@
+# Containerfile.trinity — Trinity (Arcee AI) via the OpenRouter HTTP API.
+# Build:  podman build -t ralphclip-agent:trinity -f Containerfile.trinity .
+#
+# No CLI to install: agent-entry's 'trinity' case calls OpenRouter with curl+jq,
+# both of which come from the base image. This file exists so dispatch can use
+# the conventional image tag ralphclip-agent:trinity.
+FROM ralphclip-agent:base

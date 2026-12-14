@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# agent-entry — image entrypoint. $1 = runtime name.
+#
+# adapters.rex sets the per-runtime knobs as environment variables and
+# sandbox-run.sh forwards them in. The prompt is mounted read-only at /prompt.
+#
+# RULE: ONLY the CLI may write to stdout, so adapters.rex's cost/JSON parsing
+# sees a clean stream. Diagnostics go to stderr.
+set -euo pipefail
+
+[[ -r /prompt ]] || { echo "agent-entry: /prompt not mounted" >&2; exit 1; }
+
+case "${1:-}" in
+  claude)
+    skip=""
+    [[ "${RC_SKIP_PERMS:-0}" == "1" ]] && skip="--dangerously-skip-permissions"
+    exec claude -p --model "${RC_MODEL:?RC_MODEL not set}" $skip < /prompt
+    ;;
+
+  mistral)
+    # TODO: confirm your Mistral 'vibe' CLI flags.
+    exec vibe --prompt-file /prompt \
+              --max-turns "${RC_MAX_TURNS:-50}" \
+              --max-price "${RC_MAX_PRICE:-0.50}"
+    ;;
+
+  gemini)
+    exec gemini --yolo < /prompt
+    ;;
+
+  trinity)
+    # Trinity via the OpenRouter HTTP API (curl + jq, both in the base image).
+    : "${OPENROUTER_API_KEY:?OPENROUTER_API_KEY not set}"
+    model="${RC_MODEL:?RC_MODEL not set}"
+    body="$(jq -n --arg model "$model" --rawfile prompt /prompt \
+        '{model:$model,messages:[{role:"user",content:$prompt}],max_tokens:16000}')"
+    exec curl -s https://openrouter.ai/api/v1/chat/completions \
+        -H "Authorization: Bearer ${OPENROUTER_API_KEY}" \
+        -H "Content-Type: application/json" \
+        -d "$body"
+    ;;
+
+  grok)
+    # Official xAI Grok Build CLI, headless. The container IS the sandbox, so
+    # we auto-approve tool calls (-p = headless/print, --always-approve = no
+    # interactive prompts). Headless auth uses XAI_API_KEY.
+    : "${XAI_API_KEY:?XAI_API_KEY not set}"
+    set -- grok -p "$(cat /prompt)" --always-approve
+    [ -n "${RC_MODEL:-}" ] && set -- "$@" --model "$RC_MODEL"   # TODO: confirm Grok Build's model flag
+    exec "$@"
+    ;;
+
+  grok-api)
+    # Grok via the xAI HTTP API (OpenAI-compatible; curl + jq from base image).
+    # max_tokens omitted on purpose: grok-4.x reasoning models prefer
+    # max_completion_tokens, so we let the API apply its default.
+    : "${XAI_API_KEY:?XAI_API_KEY not set}"
+    model="${RC_MODEL:-grok-4.3}"
+    body="$(jq -n --arg model "$model" --rawfile prompt /prompt \
+        '{model:$model,messages:[{role:"user",content:$prompt}]}')"
+    exec curl -s https://api.x.ai/v1/chat/completions \
+        -H "Authorization: Bearer ${XAI_API_KEY}" \
+        -H "Content-Type: application/json" \
+        -d "$body"
+    ;;
+
+  fugu)
+    # Sakana Fugu via the Sakana API (OpenAI-compatible chat completions;
+    # curl + jq from base image). Models: 'fugu' (default) | 'fugu-ultra'.
+    # NOTE: Fugu bills orchestration tokens outside usage.prompt/completion
+    # tokens — RalphClip's computed cost undercounts; reconcile in console.
+    # Fugu-ultra turns can run minutes; the profile timeout is the guard.
+    : "${SAKANA_API_KEY:?SAKANA_API_KEY not set}"
+    model="${RC_MODEL:-fugu}"
+    body="$(jq -n --arg model "$model" --rawfile prompt /prompt \
+        '{model:$model,messages:[{role:"user",content:$prompt}]}')"
+    exec curl -s https://api.sakana.ai/v1/chat/completions \
+        -H "Authorization: Bearer ${SAKANA_API_KEY}" \
+        -H "Content-Type: application/json" \
+        -d "$body"
+    ;;
+
+  zerostack|zerostack-local)
+    # zerostack v1.7.1+ (LIVE-verified contract: -p streams model text alone to
+    # stdout, diagnostics/reasoning to stderr; exit 0 ok, 1 on provider error,
+    # fail-closed on missing key). --yolo is correct here: the container is the
+    # permission boundary. Config on tmpfs via ZS_CONFIG_DIR; built-in Exa /
+    # context7 MCP servers disabled (egress would block them anyway).
+    mkdir -p /tmp/zsconf
+    export ZS_CONFIG_DIR=/tmp/zsconf XDG_DATA_HOME=/tmp/zsdata
+    {
+      printf '"enable-exa-mcp" = false\n"enable-context7-mcp" = false\n'
+      if [ "${1}" = "zerostack-local" ]; then
+        # local lane: Ollama at rc-ollama on the egress-local internal network;
+        # no key needed (verified code path), no internet reachable at all.
+        printf '\n[custom_providers.rclocal]\nprovider_type = "ollama"\nbase_url = "%s"\n' \
+               "${RC_ZS_BASE_URL:-http://rc-ollama:11434}"
+      fi
+    } > /tmp/zsconf/config.toml
+    if [ "${1}" = "zerostack-local" ]; then
+      provider="rclocal"; model="${RC_MODEL:-llama3.1}"
+    else
+      provider="${RC_ZS_PROVIDER:-openrouter}"; model="${RC_MODEL:-}"
+    fi
+    set -- -p --yolo --provider "$provider"
+    [ -n "$model" ] && set -- "$@" --model "$model"
+    if [ -n "${RC_ZS_LOOP_MAX:-}" ]; then
+      # EXPERIMENTAL: headless loop. Verified behavior: iterates to loop-max
+      # regardless of task completion (no self-termination), always exits 0 —
+      # so keep loop-max small; the promise in stdout is the success signal.
+      set -- "$@" --loop --loop-prompt "$(cat /prompt)" --loop-max "$RC_ZS_LOOP_MAX"
+      [ -n "${RC_ZS_LOOP_RUN:-}" ] && set -- "$@" --loop-run "$RC_ZS_LOOP_RUN"
+      exec zerostack "$@"
+    fi
+    exec zerostack "$@" "$(cat /prompt)"
+    ;;
+
+  *) echo "agent-entry: unknown runtime '${1:-}'" >&2; exit 1 ;;
+esac

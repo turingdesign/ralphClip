@@ -1,0 +1,9 @@
+# Instantiated by charter-intake.rex as agents/{{CODE}}-linter.toml
+# STUB GATE: scripts/{{CODE}}-lint.sh passes trivially until you wire a
+# real linter. Replace the script body before trusting this gate.
+role = "Linter gate"
+runtime = "script"
+script = "scripts/{{CODE}}-lint.sh"
+budget_usd = 0.00
+trigger = "after:{{CODE}}-engineer"
+projects = ["{{CODE}}"]

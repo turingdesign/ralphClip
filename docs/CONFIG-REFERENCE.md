@@ -65,7 +65,35 @@ output = 0.15
 input = 0.50
 output = 0.90
 
+# Grok — set from current xAI pricing before first use (rates change;
+# do not trust stale numbers). The grok-api adapter also carries its own
+# in-file estimate constants with the same caveat.
+# [cost_per_million_tokens.grok]
+# input  = 0.00    # TODO: current xAI pricing
+# output = 0.00    # TODO: current xAI pricing
+# [cost_per_million_tokens.grok-api]
+# input  = 0.00    # TODO: current xAI pricing
+# output = 0.00    # TODO: current xAI pricing
+
+# Sakana Fugu — fugu-ultra launch pricing (June 2026) was 5.00/30.00 at
+# standard context; verify in the Sakana console. Standard 'fugu' rates were
+# not verifiable at authoring time. EITHER WAY tracked spend UNDERCOUNTS:
+# Fugu bills internal orchestration tokens outside prompt/completion counts
+# (see docs/RUNTIME-FUGU.md) — reconcile against the console.
+# [cost_per_million_tokens.fugu]
+# input  = 0.00    # TODO: confirm current Sakana pricing
+# output = 0.00    # TODO: confirm current Sakana pricing
+# [cost_per_million_tokens.fugu-ultra]
+# input  = 5.00    # launch rate — verify
+# output = 30.00   # launch rate — verify
+
 # bash, oorexx, mcp-bridge default to 0.00/0.00
+
+# --- Charter Intake (v2.3, optional) ---
+# Used by scripts/charter-intake.rex (wiki-driven project intake — see
+# docs/CHARTER-INTAKE.md). Auto-provisioned working dirs land under:
+# [intake]
+# projects_root = "~/projects"       # default if omitted
 
 # --- Orchestrator Settings ---
 
@@ -84,7 +112,7 @@ rexx orchestrate.rex [company.toml] [--dry-run] [--preflight]
 
 | Flag | Description |
 |------|-------------|
-| `--preflight` | Verify all agent runtimes (binary availability), API keys, script paths, and working directories. Exits with error count as return code. Run this after setup or config changes. |
+| `--preflight` | Verify all agent runtimes, API keys, script paths, and working directories. For sandboxed LLM runtimes this checks podman, the runtime image, and a reachable key (scoped `~/.ralphclip/secrets/<agent>.env` or the provider env var). Exits with error count as return code. Run this after setup or config changes. |
 | `--dry-run` | Run full candidate discovery, wave scheduling, prompt building, and budget checks. Prints the dispatch plan without executing adapters or spending money. Claimed tickets are released back to open. |
 
 ### Setup & Configuration
@@ -110,7 +138,7 @@ rexx orchestrate.rex [company.toml] [--dry-run] [--preflight]
 role = "Senior PHP Engineer"         # human-readable role description
 
 # --- Runtime ---
-runtime = "mistral"                  # claude | mistral | gemini | trinity | script | rexx | bash | oorexx | mcp-bridge
+runtime = "mistral"                  # claude | mistral | gemini | trinity | grok | grok-api | fugu | zerostack | zerostack-local | script | rexx | bash | oorexx | mcp-bridge
 model = "devstral-2"                 # model identifier (ignored for script/rexx)
 script = "scripts/run-phpcs.sh"      # path to script (script/rexx runtimes only)
 
@@ -125,9 +153,20 @@ projects = ["myplugin", "otherplugin"]  # which projects this agent works on
 allowed_paths = ["includes/", "tests/"]
 forbidden_paths = ["vendor/", ".git/", "config/production.php"]
 
+# --- Sandbox (v2.3, optional) ---
+# All LLM runtimes dispatch inside a rootless Podman container by default
+# (see docs/SANDBOX-ARCHITECTURE.md). This table only overrides defaults;
+# omit it entirely for: claude/mistral/grok -> standard,
+# trinity/grok-api/fugu -> strict, gemini -> research,
+# zerostack-local -> local (offline lane; sandbox/setup-local-llm.sh).
+# script/rexx/bash/oorexx run un-sandboxed on the host by design.
+# [sandbox]
+# profile = "standard"               # standard | strict | research | trusted
+# image   = "ralphclip-agent:mistral"  # default: ralphclip-agent:<runtime>
+
 # --- Permissions ---
 skip_permissions = false             # if true, passes --dangerously-skip-permissions to Claude Code
-                                     # only enable for trusted high-privilege agents
+                                     # inside the container; the container is the safety boundary
 
 # --- Trigger ---
 trigger = "ticket"                   # ticket (default) | after:<agent> | always | manual | cron:<expr>

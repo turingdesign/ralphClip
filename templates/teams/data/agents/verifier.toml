@@ -1,0 +1,8 @@
+# Instantiated by charter-intake.rex as agents/{{CODE}}-verifier.toml
+# STUB GATE: passes trivially until you add real checks to the script.
+role = "Verification gate"
+runtime = "script"
+script = "scripts/{{CODE}}-verify.sh"
+budget_usd = 0.00
+trigger = "after:{{CODE}}-analyst"
+projects = ["{{CODE}}"]

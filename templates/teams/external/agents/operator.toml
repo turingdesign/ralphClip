@@ -1,0 +1,19 @@
+# Instantiated by charter-intake.rex as agents/{{CODE}}-operator.toml
+#
+# EXTERNAL-CONTROL PROJECT: no LLM anywhere on the actuation path.
+# Tickets for this project are seeded as awaiting-approval — a HUMAN
+# releases each one — and this operator is a deterministic script that
+# FAILS CLOSED until you wire the real device/service commands.
+#
+# This is the printfarm pattern (see examples/printfarm/): an exclusive
+# resource so two tickets can never actuate concurrently, a reconcile
+# script that learns the real state of an in-flight action, and a
+# watchdog horizon that escalates to a human if nothing resolves.
+role = "Operator: performs the external action for approved tickets."
+runtime = "script"
+script = "scripts/{{CODE}}-dispatch.sh"
+budget_usd = 0.00
+projects = ["{{CODE}}"]
+resource = "{{CODE}}-device"                       # exclusive: one at a time
+reconcile_script = "scripts/{{CODE}}-reconcile.sh" # must print RECONCILE: DONE|FAILED|PENDING
+max_runtime_seconds = 3600                          # escalate to human past this

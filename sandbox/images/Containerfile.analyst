@@ -1,0 +1,14 @@
+# Containerfile.analyst — data-analyst image: Claude Code runtime + Python data
+# stack, so the agent can write AND run analysis on local data files in /work.
+# Build:  podman build -t ralphclip-agent:analyst -f Containerfile.analyst .
+FROM ralphclip-agent:base
+USER root
+# Claude Code runtime (TODO: pin to a validated version)
+RUN npm install -g @anthropic-ai/claude-code@latest
+# Python data stack (pre-baked so no pypi access is needed at run time)
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends python3 python3-pip python3-venv && \
+    apt-get clean && rm -rf /var/lib/apt/lists/* && \
+    pip3 install --no-cache-dir --break-system-packages \
+        pandas numpy matplotlib openpyxl tabulate
+USER agent

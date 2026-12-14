@@ -1,0 +1,24 @@
+# agents/planner-fugu.toml   (agent NAME = "planner-fugu")
+# Sakana Fugu via the Sakana HTTP API (text in, text out; no file edits).
+# Fugu is a learned multi-agent orchestrator exposed as one OpenAI-compatible
+# model — strong on decomposition, planning, and multi-step review. Use it in
+# ADVISORY lanes whose output is checked by deterministic gates: its internal
+# routing is opaque, which is in tension with RalphClip's auditability goals.
+role    = "Planner: decomposes epics into stories; reports, never edits."
+runtime = "fugu"                     # in knownRuntimes; dispatches sandboxed
+model   = "fugu"                     # or "fugu-ultra" for hard multi-step work
+projects = ["myproject"]
+
+# BUDGET NOTE: Fugu bills internal orchestration tokens at standard rates but
+# reports them OUTSIDE prompt/completion counts, so RalphClip's tracked spend
+# UNDERCOUNTS (fugu-ultra especially). Keep this cap conservative and
+# reconcile against the Sakana console. Not available in EU/EEA/UK/CH.
+budget_usd = 10.00
+
+allowed_paths   = []                 # advisory agent — writes nothing
+forbidden_paths = [".git/"]
+
+trigger = "ticket"
+
+# [sandbox] table optional — fugu defaults to profile "strict"
+# (model endpoints only) and image "ralphclip-agent:fugu".

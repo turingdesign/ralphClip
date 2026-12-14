@@ -1,0 +1,11 @@
+# Instantiated by charter-intake.rex as agents/{{CODE}}-engineer.toml
+role = "Engineer: implements stories in the project working directory."
+runtime = "mistral"
+model = "devstral-2"
+budget_usd = {{BUDGET:0.50}}
+skill = "implement"
+projects = ["{{CODE}}"]
+allowed_paths = ["src/", "tests/", "docs/"]
+forbidden_paths = ["vendor/", "node_modules/", ".git/"]
+fallback_runtime = "gemini"
+fallback_model = "gemini-3-flash"

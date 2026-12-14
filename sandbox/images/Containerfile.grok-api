@@ -1,0 +1,7 @@
+# Containerfile.grok-api — Grok via the xAI HTTP API (non-agentic, text only).
+# Build:  podman build -t ralphclip-agent:grok-api -f Containerfile.grok-api .
+#
+# No CLI to install: agent-entry's 'grok-api' case calls https://api.x.ai/v1
+# with curl+jq, both from the base image. Use this for review/QA agents that
+# only need an API key (no Grok Build subscription).
+FROM ralphclip-agent:base

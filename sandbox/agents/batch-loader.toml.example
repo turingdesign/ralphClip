@@ -1,0 +1,12 @@
+# agents/batch-loader.toml   (agent NAME = "batch-loader")
+# Trusted, host-side intake agent. Runtime 'rexx' => runs on the host, NOT
+# sandboxed (it writes company.fossil). Recommended: run it standalone via cron
+# (see docs/BATCH-INTAKE.md). This TOML is the "inside the loop" option.
+role        = "Reads intake/*.txt and creates one Fossil ticket per job line."
+runtime     = "rexx"
+script      = "scripts/batch-loader.rex"
+working_dir = "."                    # repo root, so `fossil` + company.toml resolve
+trigger     = "cron:*/5 * * * *"     # every 5 min; or "always"
+
+# Informational only (rexx agents are not path-confined by the sandbox):
+allowed_paths = ["intake/"]

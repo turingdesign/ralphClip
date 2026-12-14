@@ -137,45 +137,66 @@ IF preflightMode THEN DO
       aScript  = .TomlParser~get(ac, 'script', '')
       aWorkDir = .TomlParser~get(ac, 'working_dir', '')
 
-      /* Check runtime binary */
+      /* Check runtime availability.                                    */
+      /* LLM runtimes dispatch through the Podman sandbox, so the check */
+      /* is: podman present + runtime image built + a key reachable     */
+      /* (per-agent secret file or the provider env var fallback).      */
       SELECT
          WHEN aRuntime = 'claude' | aRuntime = 'claude-code' THEN DO
-            ADDRESS SYSTEM 'which claude 2>/dev/null' WITH OUTPUT STEM w.
-            IF w.0 = 0 THEN DO
-               SAY '[preflight] FAIL:' aName '— claude binary not found'
-               errors = errors + 1
-            END
-            ELSE SAY '[preflight] OK:' aName '— claude found at' STRIP(w.1)
+            aImg = .TomlParser~get(ac, 'sandbox.image', '')
+            errors = errors + preflightSandboxed(aName, 'claude', 'ANTHROPIC_API_KEY', aImg)
          END
          WHEN aRuntime = 'mistral' | aRuntime = 'mistral-vibe' THEN DO
-            ADDRESS SYSTEM 'which vibe 2>/dev/null' WITH OUTPUT STEM w.
-            IF w.0 = 0 THEN DO
-               SAY '[preflight] FAIL:' aName '— vibe binary not found'
-               errors = errors + 1
-            END
-            ELSE SAY '[preflight] OK:' aName '— vibe found at' STRIP(w.1)
+            aImg = .TomlParser~get(ac, 'sandbox.image', '')
+            errors = errors + preflightSandboxed(aName, 'mistral', 'MISTRAL_API_KEY', aImg)
          END
          WHEN aRuntime = 'gemini' | aRuntime = 'gemini-cli' THEN DO
-            ADDRESS SYSTEM 'which gemini 2>/dev/null' WITH OUTPUT STEM w.
-            IF w.0 = 0 THEN DO
-               SAY '[preflight] FAIL:' aName '— gemini binary not found'
-               errors = errors + 1
-            END
-            ELSE SAY '[preflight] OK:' aName '— gemini found at' STRIP(w.1)
+            aImg = .TomlParser~get(ac, 'sandbox.image', '')
+            errors = errors + preflightSandboxed(aName, 'gemini', 'GEMINI_API_KEY', aImg)
          END
          WHEN aRuntime = 'trinity' THEN DO
-            ADDRESS SYSTEM 'which curl 2>/dev/null' WITH OUTPUT STEM w.
-            IF w.0 = 0 THEN DO
-               SAY '[preflight] FAIL:' aName '— curl not found (required for OpenRouter)'
+            aImg = .TomlParser~get(ac, 'sandbox.image', '')
+            errors = errors + preflightSandboxed(aName, 'trinity', 'OPENROUTER_API_KEY', aImg)
+         END
+         WHEN aRuntime = 'grok' | aRuntime = 'grok-build' THEN DO
+            aImg = .TomlParser~get(ac, 'sandbox.image', '')
+            errors = errors + preflightSandboxed(aName, 'grok', 'XAI_API_KEY', aImg)
+         END
+         WHEN aRuntime = 'grok-api' THEN DO
+            aImg = .TomlParser~get(ac, 'sandbox.image', '')
+            errors = errors + preflightSandboxed(aName, 'grok-api', 'XAI_API_KEY', aImg)
+         END
+         WHEN aRuntime = 'fugu' | aRuntime = 'sakana' THEN DO
+            aImg = .TomlParser~get(ac, 'sandbox.image', '')
+            errors = errors + preflightSandboxed(aName, 'fugu', 'SAKANA_API_KEY', aImg)
+         END
+         WHEN aRuntime = 'zerostack' THEN DO
+            aImg = .TomlParser~get(ac, 'sandbox.image', '')
+            errors = errors + preflightSandboxed(aName, 'zerostack', 'OPENROUTER_API_KEY', aImg)
+         END
+         WHEN aRuntime = 'zerostack-local' THEN DO
+            /* local lane: no key at all; needs the image + rc-ollama up */
+            aImg = .TomlParser~get(ac, 'sandbox.image', '')
+            IF aImg = '' THEN aImg = 'ralphclip-agent:zerostack'
+            ADDRESS SYSTEM 'command -v podman >/dev/null 2>&1'
+            IF RC \= 0 THEN DO
+               SAY '[preflight] FAIL:' aName '— podman not found'
                errors = errors + 1
             END
             ELSE DO
-               orKey = VALUE('OPENROUTER_API_KEY',, 'ENVIRONMENT')
-               IF orKey = '' THEN DO
-                  SAY '[preflight] FAIL:' aName '— OPENROUTER_API_KEY not set'
+               ADDRESS SYSTEM 'podman image exists "' || aImg || '" 2>/dev/null'
+               IF RC \= 0 THEN DO
+                  SAY '[preflight] FAIL:' aName '— image' aImg 'not built (sandbox/setup-sandbox.sh)'
                   errors = errors + 1
                END
-               ELSE SAY '[preflight] OK:' aName '— curl + OPENROUTER_API_KEY present'
+               ELSE DO
+                  ADDRESS SYSTEM 'podman container exists rc-ollama 2>/dev/null'
+                  IF RC \= 0 THEN DO
+                     SAY '[preflight] FAIL:' aName '— rc-ollama not running (sandbox/setup-local-llm.sh)'
+                     errors = errors + 1
+                  END
+                  ELSE SAY '[preflight] OK:' aName '— local lane ready (image + rc-ollama)'
+               END
             END
          END
          WHEN aRuntime = 'script' | aRuntime = 'bash' THEN DO
@@ -393,7 +414,7 @@ DO p = 1 TO projectSections~items
          SAY '[SECURITY] Agent' agentName 'has ".." in script path. Skipping.'
          ITERATE
       END
-      knownRuntimes = 'claude claude-code mistral mistral-vibe gemini gemini-cli trinity script bash rexx oorexx mcp-bridge'
+      knownRuntimes = 'claude claude-code mistral mistral-vibe gemini gemini-cli trinity grok grok-build grok-api fugu sakana zerostack zerostack-local script bash rexx oorexx mcp-bridge'
       IF WORDPOS(agentRuntime, knownRuntimes) = 0 THEN DO
          SAY '[SECURITY] Agent' agentName 'has unknown runtime "'agentRuntime'". Skipping.'
          ITERATE
@@ -442,6 +463,8 @@ DO p = 1 TO projectSections~items
       candidate['adapterRuntimes'] = adapterRuntimes
       candidate['fallbackModel']   = .TomlParser~get(ac, 'fallback_model', '')
       candidate['skipPermissions'] = .TomlParser~get(ac, 'skip_permissions', 0)
+      candidate['sandboxProfile']  = .TomlParser~get(ac, 'sandbox.profile', '')
+      candidate['sandboxImage']    = .TomlParser~get(ac, 'sandbox.image', '')
       candidate['resource']        = .TomlParser~get(ac, 'resource', '')
       candidate['maxRuntimeSecs']  = .TomlParser~get(ac, 'max_runtime_seconds', 3600)
 
@@ -546,6 +569,8 @@ DO p = 1 TO projectSections~items
          taskSpec['adapterRuntimes'] = c['adapterRuntimes']
          taskSpec['fallbackModel']   = c['fallbackModel']
          taskSpec['skipPermissions'] = c['skipPermissions']
+         taskSpec['sandboxProfile']  = c['sandboxProfile']
+         taskSpec['sandboxImage']    = c['sandboxImage']
          taskSpec['maxIterations']   = maxIterations
          taskSpec['runDir']          = runDir
          taskSpec['agentConfig']     = c['agentConfig']
@@ -1328,6 +1353,10 @@ runQualityGates: PROCEDURE
 
       gateAdapter = .AgentAdapter~new(gateRuntime, '', workingDir)
       gateAdapter~scriptPath = gateScript
+      /* If the gate uses an LLM runtime it dispatches sandboxed: the    */
+      /* gate name resolves its scoped key file, falling back to the     */
+      /* provider env var if no <gateName>.env exists.                   */
+      gateAdapter~agentName = gateName
 
       SAY '[gates] Running:' gateName
       gateResult = gateAdapter~run('')
@@ -1564,6 +1593,46 @@ cleanupOldFiles: PROCEDURE
    IF removed > 0 THEN
       SAY '[cleanup] Removed' removed 'file(s) older than' maxDays 'days from' dir
    RETURN
+
+/*--------------------------------------------------------------------*/
+/* preflightSandboxed — check one sandboxed LLM agent's prerequisites: */
+/* podman present, runtime image built, and a key reachable (scoped    */
+/* per-agent secret file, else the provider env var fallback).         */
+/* Returns 0 (ok) or 1 (failed). Mirrors the fail-closed checks in     */
+/* sandbox/sandbox-run.sh so problems surface before dispatch.         */
+/*--------------------------------------------------------------------*/
+preflightSandboxed: PROCEDURE
+   PARSE ARG aName, rt, keyVar, imgOverride
+   image = imgOverride
+   IF image = '' THEN image = 'ralphclip-agent:' || rt
+
+   ADDRESS SYSTEM 'command -v podman >/dev/null 2>&1'
+   IF RC \= 0 THEN DO
+      SAY '[preflight] FAIL:' aName '— podman not found (LLM runtimes dispatch sandboxed)'
+      RETURN 1
+   END
+
+   ADDRESS SYSTEM 'podman image exists "' || image || '" 2>/dev/null'
+   IF RC \= 0 THEN DO
+      SAY '[preflight] FAIL:' aName '— sandbox image' image 'not built (run sandbox/setup-sandbox.sh)'
+      RETURN 1
+   END
+
+   secretsDir = VALUE('RALPHCLIP_SECRETS',, 'ENVIRONMENT')
+   IF secretsDir = '' THEN
+      secretsDir = VALUE('HOME',, 'ENVIRONMENT') || '/.ralphclip/secrets'
+   secretFile = secretsDir'/'aName'.env'
+
+   IF SysFileExists(secretFile) THEN DO
+      SAY '[preflight] OK:' aName '—' image 'built; scoped key file present'
+      RETURN 0
+   END
+   IF VALUE(keyVar,, 'ENVIRONMENT') \= '' THEN DO
+      SAY '[preflight] OK:' aName '—' image 'built;' keyVar 'set (no scoped key file)'
+      RETURN 0
+   END
+   SAY '[preflight] FAIL:' aName '— no key:' secretFile 'missing and' keyVar 'not set'
+   RETURN 1
 
 /*--------------------------------------------------------------------*/
 /* Cleanup — handle Ctrl-C gracefully                                  */
