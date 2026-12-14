@@ -17,7 +17,7 @@ SIGNAL ON HALT   NAME cleanup
 /* the first failing host command kill the entire run.                   */
 SIGNAL ON SYNTAX NAME syntaxHandler
 
-RALPHCLIP_VERSION = '2.2.0'
+RALPHCLIP_VERSION = '2.3.0'
 
 /* Resolve paths */
 PARSE SOURCE . . sourceFile
@@ -53,8 +53,14 @@ companyToml = 'company.toml'
 dryRun = 0
 preflightMode = 0
 
+/* The rexx command passes the whole command line as ONE argument     */
+/* string, so split it into words (flags may be combined with a path). */
+cmdLine = ''
 DO i = 1 TO ARG()
-   a = ARG(i)
+   cmdLine = cmdLine ARG(i)
+END
+DO i = 1 TO WORDS(cmdLine)
+   a = WORD(cmdLine, i)
    IF a = '--dry-run' THEN dryRun = 1
    ELSE IF a = '--preflight' THEN preflightMode = 1
    ELSE companyToml = a
