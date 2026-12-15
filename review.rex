@@ -59,9 +59,7 @@ doList:
 
    /* 1. Escalated tickets */
    SAY '--- Escalated Tickets ---'
-   ADDRESS SYSTEM 'fossil ticket list status=escalated' -
-      '--format "%u | %t | %x(assignee) | %x(project)" 2>/dev/null' -
-      WITH OUTPUT STEM esc.
+   esc. = .FossilHelper~ticketsInStatus('escalated')
    IF esc.0 > 0 & STRIP(esc.1) \= '' THEN DO
       SAY '  ID            | Title                          | Agent        | Project'
       SAY '  --------------|--------------------------------|--------------|--------'
@@ -75,9 +73,7 @@ doList:
 
    /* 2. Awaiting-approval tickets */
    SAY '--- Awaiting Approval ---'
-   ADDRESS SYSTEM 'fossil ticket list status=awaiting-approval' -
-      '--format "%u | %t | %x(assignee) | %x(project)" 2>/dev/null' -
-      WITH OUTPUT STEM appr.
+   appr. = .FossilHelper~ticketsInStatus('awaiting-approval')
    IF appr.0 > 0 & STRIP(appr.1) \= '' THEN DO
       SAY '  ID            | Title                          | Agent        | Project'
       SAY '  --------------|--------------------------------|--------------|--------'
@@ -131,6 +127,10 @@ doList:
    END
    ELSE
       SAY '  (none)'
+   pk. = .FossilHelper~ticketsInStatus('parked')
+   DO i = 1 TO pk.0
+      IF STRIP(pk.i) \= '' THEN SAY '  ticket:' pk.i
+   END
    SAY ''
 
    SAY 'Commands: rexx review.rex apply | approve | requeue <ticket-id> | help'
@@ -178,9 +178,7 @@ doApprove:
    SAY '================================================================'
    SAY ''
 
-   ADDRESS SYSTEM 'fossil ticket list status=awaiting-approval' -
-      '--format "%u|%t|%x(assignee)" 2>/dev/null' -
-      WITH OUTPUT STEM appr.
+   appr. = .FossilHelper~ticketsInStatus('awaiting-approval', '%u|%t|%x(assignee)')
 
    IF appr.0 = 0 | STRIP(appr.1) = '' THEN DO
       SAY 'No tickets awaiting approval.'

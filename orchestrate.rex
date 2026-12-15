@@ -690,6 +690,9 @@ DO p = 1 TO projectSections~items
             ELSE IF lastResult['error_class'] = 'fatal' THEN DO
                CALL parkTask ticketTitle, attemptLog~items, adapterUsed, -
                   lastResult, attemptLog, ac, agentName
+               /* A parked ticket must leave in-progress, or the next   */
+               /* run's startup sweep reopens and re-dispatches it.     */
+               mutex~ticketChange(ticketId, 'status=parked')
                mutex~commitWithTag('[parked] task:'ticketTitle -
                   'reason:fatal run:'runId, 'parked:'taskSafeName)
                totalParked = totalParked + 1
@@ -700,6 +703,7 @@ DO p = 1 TO projectSections~items
                   WHEN failAction = 'park' THEN DO
                      CALL parkTask ticketTitle, taskMaxRetries, adapterUsed, -
                         lastResult, attemptLog, ac, agentName
+                     mutex~ticketChange(ticketId, 'status=parked')
                      mutex~commitWithTag('[parked] task:'ticketTitle -
                         'run:'runId, 'parked:'taskSafeName)
                      totalParked = totalParked + 1
@@ -716,6 +720,7 @@ DO p = 1 TO projectSections~items
                   END
                   WHEN failAction = 'skip' THEN DO
                      CALL logGov 'SKIPPED', projCode, agentName '→ "'ticketTitle'"'
+                     mutex~ticketChange(ticketId, 'status=skipped')
                      mutex~commitAll('[skipped] task:'ticketTitle 'run:'runId)
                      tracer~countTask('skipped')
                      totalFailed = totalFailed + 1
@@ -1068,8 +1073,8 @@ checkEscalation: PROCEDURE EXPOSE maxFailures notifyFile runDir
 
       /* Escalate all open tickets for this agent, writing escalation docs */
       safeAgent = .FossilHelper~shellSafe(agentName)
-      ADDRESS SYSTEM 'fossil ticket list assignee="' || safeAgent || '" status=open' -
-         '--format "%u|%t" 2>/dev/null' WITH OUTPUT STEM openTix.
+      openTix. = .FossilHelper~ticketList( -
+         'assignee="' || safeAgent || '" status=open', '%u|%t')
       emptyLog = .Array~new
       DO t = 1 TO openTix.0
          line = STRIP(openTix.t)
@@ -1386,8 +1391,14 @@ createStoriesFromOutput: PROCEDURE
    remaining = output
    created = 0
 
+   /* One stem per attribute. A compound tail such as storyMap.n.title  */
+   /* is NOT a field name in Rexx: the tail is the VALUE of the variable */
+   /* 'title', so every lookup used whichever title was parsed last and  */
+   /* story: dependencies never resolved.                                */
    storyMap. = ''; storyMap.0 = 0
+   storyTitle. = ''; storyId. = ''
    symbolicDeps. = ''; symbolicDeps.0 = 0
+   depTicket. = ''; depRaw. = ''
 
    DO WHILE remaining \= ''
       storyPos = POS('## Story:', remaining)
@@ -1445,20 +1456,23 @@ createStoriesFromOutput: PROCEDURE
       newTicketId = getLatestTicketId(title, projCode)
 
       n = storyMap.0 + 1; storyMap.0 = n
-      storyMap.n.title = title
-      storyMap.n.id = newTicketId
+      storyTitle.n = title
+      storyId.n = newTicketId
 
-      IF depends \= '' THEN DO
+      IF depends \= '' & newTicketId = '' THEN
+         SAY '[stories] WARNING: cannot find new ticket for "' || title || -
+            '" — dependencies not recorded'
+      ELSE IF depends \= '' THEN DO
          sn = symbolicDeps.0 + 1; symbolicDeps.0 = sn
-         symbolicDeps.sn.ticketId = newTicketId
-         symbolicDeps.sn.raw = depends
+         depTicket.sn = newTicketId
+         depRaw.sn = depends
       END
    END
 
    /* Second pass: resolve symbolic dependencies */
    DO d = 1 TO symbolicDeps.0
-      ticketId = symbolicDeps.d.ticketId
-      rawDeps = symbolicDeps.d.raw
+      ticketId = depTicket.d
+      rawDeps = depRaw.d
       resolvedDeps = ''
 
       remaining = rawDeps
@@ -1471,9 +1485,9 @@ createStoriesFromOutput: PROCEDURE
             depTitle = STRIP(SUBSTR(oneDep, 7))
             resolved = 0
             DO s = 1 TO storyMap.0
-               IF TRANSLATE(storyMap.s.title) = TRANSLATE(depTitle) THEN DO
+               IF TRANSLATE(storyTitle.s) = TRANSLATE(depTitle) THEN DO
                   IF resolvedDeps \= '' THEN resolvedDeps = resolvedDeps','
-                  resolvedDeps = resolvedDeps || storyMap.s.id
+                  resolvedDeps = resolvedDeps || storyId.s
                   resolved = 1
                   LEAVE
                END
@@ -1504,11 +1518,10 @@ createStoriesFromOutput: PROCEDURE
 /*--------------------------------------------------------------------*/
 getLatestTicketId: PROCEDURE
    PARSE ARG title, projCode
-   cmd = 'fossil ticket list title="'title'" project="'projCode'"' -
-      '--format "%u" --limit 1 2>/dev/null'
-   ADDRESS SYSTEM cmd WITH OUTPUT STEM ids.
-   IF ids.0 = 0 THEN RETURN ''
-   RETURN STRIP(ids.1)
+   /* The title comes from agent output: it must never be interpolated  */
+   /* into a shell command. FossilHelper sanitises it and queries the   */
+   /* ticket table directly (stock Fossil has no "ticket list" filter). */
+   RETURN .FossilHelper~latestTicketId(title, projCode)
 
 /*--------------------------------------------------------------------*/
 /* extractField — pull "- key: value" from a markdown block            */

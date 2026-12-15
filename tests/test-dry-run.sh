@@ -18,6 +18,9 @@ TMPDIR=$(mktemp -d)
 PASS=0
 FAIL=0
 
+# Fossil refuses to run without a user name (cron, containers, CI).
+export USER="${USER:-ralphclip-test}"
+
 cleanup() { rm -rf "$TMPDIR"; }
 trap cleanup EXIT
 

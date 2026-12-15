@@ -275,6 +275,24 @@
    RETURN .FossilHelper~ticketNext(agentName, projectCode)
 
 /*--------------------------------------------------------------------*/
+/* latestTicketId — UUID of the most recently created ticket with this  */
+/* title in this project, or ''. The title is sanitised exactly as      */
+/* ticketAdd stores it, so a title that came from agent output can be   */
+/* looked up without ever reaching a shell unsanitised.                 */
+/*--------------------------------------------------------------------*/
+::METHOD latestTicketId CLASS
+   USE ARG title, projectCode
+   title = .FossilHelper~valueSafe(.FossilHelper~shellSafe(title))
+   projectCode = .FossilHelper~valueSafe(projectCode)
+   IF title = '' THEN RETURN ''
+   sql = "SELECT tkt_uuid FROM ticket WHERE title='"title"'" -
+         "AND project='"projectCode"' ORDER BY tkt_id DESC LIMIT 1;"
+   cmd = 'fossil sql ".mode list" "' || sql || '" 2>/dev/null'
+   ADDRESS SYSTEM cmd WITH OUTPUT STEM ids.
+   IF ids.0 = 0 THEN RETURN ''
+   RETURN STRIP(ids.1)
+
+/*--------------------------------------------------------------------*/
 /* ticketAdd — create a new ticket with given fields                    */
 /*--------------------------------------------------------------------*/
 ::METHOD ticketAdd CLASS

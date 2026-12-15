@@ -1,0 +1,206 @@
+#!/bin/bash
+#---------------------------------------------------------------------
+# tests/test-regressions.sh — RalphClip regression tests
+#
+# Runs orchestrate.rex for real (not --dry-run) against throwaway Fossil
+# repos, with a STUB `podman` on PATH standing in for the sandbox, and
+# asserts on four defects that were once live:
+#
+#   1. Agent output reaching a host shell   (story title injection)
+#   2. Parked tickets re-dispatched forever (ticket left in-progress)
+#   3. Agent suspension that moved nothing  (bogus `fossil ticket list`)
+#   4. Concurrent agents sharing settings   (process-environment race)
+#
+# Prerequisites: fossil, rexx (ooRexx) on PATH. No podman, API keys or
+# LLM runtimes needed.
+#
+# Usage:  bash tests/test-regressions.sh [path-to-ralphclip-dir]
+#---------------------------------------------------------------------
+set -euo pipefail
+
+RALPHCLIP_DIR="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
+FIXTURE_DIR="$(cd "$(dirname "$0")/fixtures" && pwd)"
+TMPROOT=$(mktemp -d)
+PASS=0
+FAIL=0
+
+# Fossil refuses to run without a user name (cron, containers, CI).
+export USER="${USER:-ralphclip-test}"
+
+cleanup() { [ -n "${KEEP_TMP:-}" ] && echo "kept: $TMPROOT" || rm -rf "$TMPROOT"; }
+trap cleanup EXIT
+
+assert_eq() {
+  local label="$1" expected="$2" actual="$3"
+  if [ "$expected" = "$actual" ]; then
+    echo "  PASS: $label"; PASS=$((PASS + 1))
+  else
+    echo "  FAIL: $label (expected '$expected', got '$actual')"; FAIL=$((FAIL + 1))
+  fi
+}
+
+assert_contains() {
+  local label="$1" needle="$2" haystack="$3"
+  if echo "$haystack" | grep -qF -- "$needle"; then
+    echo "  PASS: $label"; PASS=$((PASS + 1))
+  else
+    echo "  FAIL: $label (did not contain '$needle')"; FAIL=$((FAIL + 1))
+  fi
+}
+
+echo "=== RalphClip Regression Tests ==="
+command -v fossil >/dev/null 2>&1 || { echo "  SKIP: fossil not found on PATH."; exit 77; }
+command -v rexx   >/dev/null 2>&1 || { echo "  SKIP: rexx (ooRexx) not found on PATH."; exit 77; }
+
+#--- Stub podman: answers the launcher's preflight, records each `run` ---
+STUB_BIN="$TMPROOT/stubbin"
+mkdir -p "$STUB_BIN"
+cat > "$STUB_BIN/podman" <<'EOF'
+#!/usr/bin/env bash
+# Stub container runtime for tests. STUB_MODE: ok | fail | file
+case "${1:-}" in
+  image|network|container|rm) exit 0 ;;
+  run)
+    name=""; prev=""
+    for a in "$@"; do [ "$prev" = "--name" ] && name="$a"; prev="$a"; done
+    echo "run name=$name model=${RC_MODEL:-} passenv=${RC_PASSENV:-} skip=${RC_SKIP_PERMS:-}" >> "$STUB_LOG"
+    case "${STUB_MODE:-ok}" in
+      ok)   echo "Work finished exactly as the task asked."; echo "<promise>COMPLETE</promise>" ;;
+      file) cat "$STUB_OUTPUT_FILE" ;;
+      fail) echo "stub: provider error" >&2; exit 1 ;;
+    esac ;;
+esac
+EOF
+chmod +x "$STUB_BIN/podman"
+
+# new_company <dir>: fresh Fossil repo + workspace with the RalphClip schema
+new_company() {
+  mkdir -p "$1" && cd "$1"
+  fossil init company.fossil --project-name "TestCo" >/dev/null 2>&1
+  mkdir workspace && cd workspace
+  fossil open ../company.fossil >/dev/null 2>&1
+  cp "$FIXTURE_DIR/company.toml" .
+  mkdir -p agents scripts skills runs
+  for col in project goal_id goal_chain assignee depends acceptance gate_type \
+             resource expected_by outcome part_revision profile printer_id; do
+    fossil sql "ALTER TABLE ticket ADD COLUMN $col TEXT DEFAULT '';" 2>/dev/null || true
+  done
+  fossil sql "ALTER TABLE ticket ADD COLUMN cost_usd REAL DEFAULT 0.0;" 2>/dev/null || true
+}
+
+# llm_agent <name> <runtime> <model>
+llm_agent() {
+  cat > "agents/$1.toml" <<EOF
+role = "test agent $1"
+runtime = "$2"
+model = "$3"
+budget_usd = 0.00
+projects = ["testproj"]
+max_retries = 1
+fail_action = "park"
+EOF
+}
+
+add_ticket() {   # add_ticket <type> <assignee> <title>
+  fossil ticket add type "$1" title "$3" status open assignee "$2" project testproj >/dev/null 2>&1
+}
+
+commit_setup() { fossil addremove >/dev/null 2>&1; fossil commit -m "test setup" --no-warnings >/dev/null 2>&1 || true; }
+
+run_orch() {     # run_orch [extra env assignments...]
+  env PATH="$STUB_BIN:$PATH" STUB_LOG="$STUB_LOG" "$@" \
+      rexx "$RALPHCLIP_DIR/orchestrate.rex" company.toml 2>&1 || true
+}
+
+status_of() { fossil sql "SELECT status FROM ticket WHERE title='$1';" 2>/dev/null | tr -d "'"; }
+
+#---------------------------------------------------------------------
+echo ""
+echo "--- 1. Story titles from agent output never reach a shell ---"
+new_company "$TMPROOT/inject"
+STUB_LOG="$TMPROOT/inject/stub.log"
+MARKER="$TMPROOT/inject/INJECTED"
+llm_agent planner zerostack-local test-model
+add_ticket epic planner "Plan the feature"
+commit_setup
+cat > "$TMPROOT/inject/out.txt" <<EOF
+## Story: First story \$(touch $MARKER) \`touch $MARKER\`
+- assignee: planner
+
+## Story: Second story
+- assignee: planner
+- depends: story:First story \$(touch $MARKER) \`touch $MARKER\`
+
+<promise>COMPLETE</promise>
+EOF
+OUT=$(run_orch STUB_MODE=file STUB_OUTPUT_FILE="$TMPROOT/inject/out.txt")
+assert_contains "epic produced stories" "Created 2 stories" "$OUT"
+if [ -e "$MARKER" ]; then
+  echo "  FAIL: story title was executed by the host shell"; FAIL=$((FAIL + 1))
+else
+  echo "  PASS: story title was not executed"; PASS=$((PASS + 1))
+fi
+FIRST_ID=$(fossil sql "SELECT tkt_uuid FROM ticket WHERE title LIKE 'First story%';" 2>/dev/null | tr -d "'")
+SECOND_DEP=$(fossil sql "SELECT depends FROM ticket WHERE title='Second story';" 2>/dev/null | tr -d "'")
+assert_eq "story: dependency resolved to the new ticket id" "$FIRST_ID" "$SECOND_DEP"
+
+#---------------------------------------------------------------------
+echo ""
+echo "--- 2. A parked ticket is not re-dispatched on the next run ---"
+new_company "$TMPROOT/park"
+STUB_LOG="$TMPROOT/park/stub.log"
+llm_agent worker zerostack-local test-model
+add_ticket story worker "Doomed task"
+commit_setup
+run_orch STUB_MODE=fail >/dev/null
+assert_eq "failed ticket is parked" "parked" "$(status_of 'Doomed task')"
+OUT=$(run_orch STUB_MODE=fail)
+assert_eq "second run dispatched nothing" "1" "$(grep -c '^run ' "$STUB_LOG")"
+assert_contains "second run is idle" "no work to dispatch" "$OUT"
+
+#---------------------------------------------------------------------
+echo ""
+echo "--- 3. Suspension escalates the agent's remaining open tickets ---"
+new_company "$TMPROOT/suspend"
+STUB_LOG="$TMPROOT/suspend/stub.log"
+llm_agent worker zerostack-local test-model
+for n in 1 2 3 4 5; do add_ticket story worker "Task $n"; done
+commit_setup
+OUT=""
+for n in 1 2 3; do OUT=$(run_orch STUB_MODE=fail); done   # fixture: max_consecutive_failures = 3
+assert_contains "third failure triggers suspension" "ESCALATION" "$OUT"
+assert_eq "three tickets parked" "3" "$(fossil sql "SELECT count(*) FROM ticket WHERE status='parked';" 2>/dev/null)"
+assert_eq "remaining open tickets escalated" "2" "$(fossil sql "SELECT count(*) FROM ticket WHERE status='escalated';" 2>/dev/null)"
+OUT=$(run_orch STUB_MODE=fail)
+assert_eq "suspended agent gets no further dispatches" "3" "$(grep -c '^run ' "$STUB_LOG")"
+
+#---------------------------------------------------------------------
+echo ""
+echo "--- 4. Concurrent agents keep their own model / key var / flags ---"
+new_company "$TMPROOT/race"
+STUB_LOG="$TMPROOT/race/stub.log"
+llm_agent alpha zerostack-local model-alpha
+llm_agent beta  zerostack       model-beta
+llm_agent gamma claude          model-gamma
+echo 'skip_permissions = true' >> agents/gamma.toml
+# Several tickets each: every run dispatches all three agents in one wave.
+for n in 1 2 3 4 5 6; do
+  add_ticket story alpha "Alpha $n"; add_ticket story beta "Beta $n"; add_ticket story gamma "Gamma $n"
+done
+commit_setup
+for n in 1 2 3 4 5 6; do
+  run_orch STUB_MODE=ok OPENROUTER_API_KEY=dummy ANTHROPIC_API_KEY=dummy \
+           RC_MODEL=stale-host-model RC_SKIP_PERMS=1 >/dev/null
+done
+assert_eq "all 18 dispatches ran" "18" "$(grep -c '^run ' "$STUB_LOG")"
+assert_eq "alpha: own model, no key var, no skip flag" "6" \
+  "$(grep -c '^run name=rc-alpha-[0-9]* model=model-alpha passenv= skip=$' "$STUB_LOG")"
+assert_eq "beta: own model and key var, no skip flag" "6" \
+  "$(grep -c '^run name=rc-beta-[0-9]* model=model-beta passenv=OPENROUTER_API_KEY skip=$' "$STUB_LOG")"
+assert_eq "gamma: own model, key var and skip flag" "6" \
+  "$(grep -c '^run name=rc-gamma-[0-9]* model=model-gamma passenv=ANTHROPIC_API_KEY skip=1$' "$STUB_LOG")"
+
+#---------------------------------------------------------------------
+echo ""
+echo "=== Results: $PASS passed, $FAIL failed ==="
+[ "$FAIL" -eq 0 ]

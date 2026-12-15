@@ -52,8 +52,9 @@
 /*--------------------------------------------------------------------*/
 ::METHOD init
    EXPOSE runtime model workingDir scriptPath ticketId skipPermissions -
-          agentName sandboxProfile sandboxImage
+          agentName sandboxProfile sandboxImage knobs
    USE ARG runtime, model, workingDir
+   knobs = .Directory~new
    /* Sanitise paths to prevent injection inside double-quoted shell args */
    workingDir = .FossilHelper~shellSafe(workingDir)
    model = .FossilHelper~shellSafe(model)
@@ -231,9 +232,9 @@
 
    tmpFile = self~writeTempPrompt(prompt)
 
-   CALL VALUE 'RC_MODEL', model, 'ENVIRONMENT'
-   IF skipPermissions THEN CALL VALUE 'RC_SKIP_PERMS', '1', 'ENVIRONMENT'
-                      ELSE CALL VALUE 'RC_SKIP_PERMS', '0', 'ENVIRONMENT'
+   self~setKnob('RC_MODEL', model)
+   IF skipPermissions THEN self~setKnob('RC_SKIP_PERMS', '1')
+                      ELSE self~setKnob('RC_SKIP_PERMS', '0')
 
    res = self~dispatchSandboxed('claude', tmpFile, 1800)
 
@@ -255,8 +256,8 @@
 
    tmpFile = self~writeTempPrompt(prompt)
 
-   CALL VALUE 'RC_MAX_TURNS', '50', 'ENVIRONMENT'
-   CALL VALUE 'RC_MAX_PRICE', '0.50', 'ENVIRONMENT'
+   self~setKnob('RC_MAX_TURNS', '50')
+   self~setKnob('RC_MAX_PRICE', '0.50')
 
    res = self~dispatchSandboxed('mistral', tmpFile, 1800)
 
@@ -281,7 +282,7 @@
 
    /* gemini --yolo takes no model flag; clear RC_MODEL so nothing      */
    /* stale from a previous dispatch is forwarded into the container.   */
-   CALL VALUE 'RC_MODEL', '', 'ENVIRONMENT'
+   self~setKnob('RC_MODEL', '')
 
    res = self~dispatchSandboxed('gemini', tmpFile, 1800)
 
@@ -327,7 +328,7 @@
       OTHERWISE orModel = 'arcee-ai/' || model
    END
 
-   CALL VALUE 'RC_MODEL', orModel, 'ENVIRONMENT'
+   self~setKnob('RC_MODEL', orModel)
 
    cmdLine = self~withTimeout(self~sandboxInvocation('trinity', tmpFile), 1800)
 
@@ -400,7 +401,7 @@
    /* empty value clears any stale model from a previous dispatch in    */
    /* this process (sandbox-run.sh only forwards non-empty vars), so a  */
    /* Claude model name can never leak into a Grok container.           */
-   CALL VALUE 'RC_MODEL', model, 'ENVIRONMENT'
+   self~setKnob('RC_MODEL', model)
 
    res = self~dispatchSandboxed('grok', tmpFile, 1800)
 
@@ -428,7 +429,7 @@
    tmpFile = self~writeTempPrompt(prompt)
 
    IF model = '' THEN model = 'grok-4.3'
-   CALL VALUE 'RC_MODEL', model, 'ENVIRONMENT'
+   self~setKnob('RC_MODEL', model)
 
    cmdLine = self~withTimeout(self~sandboxInvocation('grok-api', tmpFile), 1800)
 
@@ -514,7 +515,7 @@
    tmpFile = self~writeTempPrompt(prompt)
 
    IF model = '' THEN model = 'fugu'
-   CALL VALUE 'RC_MODEL', model, 'ENVIRONMENT'
+   self~setKnob('RC_MODEL', model)
 
    cmdLine = self~withTimeout(self~sandboxInvocation('fugu', tmpFile), 1800)
 
@@ -602,9 +603,9 @@
    /* Always set RC_MODEL (empty clears any stale value; the launcher   */
    /* only forwards non-empty vars). Local lane defaults to llama3.1    */
    /* inside agent-entry when unset.                                    */
-   CALL VALUE 'RC_MODEL', model, 'ENVIRONMENT'
-   IF isLocal THEN CALL VALUE 'RC_ZS_PROVIDER', '', 'ENVIRONMENT'
-   ELSE CALL VALUE 'RC_ZS_PROVIDER', 'openrouter', 'ENVIRONMENT'
+   self~setKnob('RC_MODEL', model)
+   IF isLocal THEN self~setKnob('RC_ZS_PROVIDER', '')
+   ELSE self~setKnob('RC_ZS_PROVIDER', 'openrouter')
 
    IF isLocal THEN res = self~dispatchSandboxed('zerostack-local', tmpFile, 2100)
    ELSE res = self~dispatchSandboxed('zerostack', tmpFile, 1800)
@@ -637,7 +638,7 @@
 /* launcher fails the dispatch — never a silent un-sandboxed run.      */
 /*--------------------------------------------------------------------*/
 ::METHOD sandboxInvocation PRIVATE
-   EXPOSE workingDir agentName sandboxProfile sandboxImage
+   EXPOSE workingDir agentName sandboxProfile sandboxImage knobs
    USE ARG rt, tmpFile
 
    image = sandboxImage
@@ -653,9 +654,24 @@
    agent = agentName
    IF agent = '' THEN agent = rt
 
-   /* Tell sandbox-run.sh which host key var to pass through if there   */
-   /* is no per-agent secret file (~/.ralphclip/secrets/<agent>.env).   */
-   CALL VALUE 'RC_PASSENV', self~providerEnvVar(rt), 'ENVIRONMENT'
+   /* Per-dispatch knobs travel on THIS command line (env K='v' ...),   */
+   /* never through the orchestrator's process environment: workers in  */
+   /* a wave run concurrently and the process environment is shared, so */
+   /* one agent's model / key var / skip-permissions flag could be      */
+   /* overwritten by another between "set" and "spawn". Every knob is   */
+   /* always emitted (empty = unset; the launcher forwards non-empty    */
+   /* only), so nothing stale is inherited either. RC_PASSENV names the */
+   /* host key var to pass through when there is no per-agent secret    */
+   /* file (~/.ralphclip/secrets/<agent>.env). Values are not secrets.  */
+   envStr = 'env'
+   names = 'RC_MODEL RC_SKIP_PERMS RC_MAX_TURNS RC_MAX_PRICE RC_ZS_PROVIDER'
+   DO i = 1 TO WORDS(names)
+      k = WORD(names, i)
+      v = ''
+      IF knobs~hasIndex(k) THEN v = .FossilHelper~shellSafe(knobs[k])
+      envStr = envStr k"='"v"'"
+   END
+   envStr = envStr "RC_PASSENV='"self~providerEnvVar(rt)"'"
 
    script = VALUE('RALPHCLIP_SANDBOX_BIN', , 'ENVIRONMENT')
    IF script = '' THEN DO
@@ -664,8 +680,19 @@
       ELSE script = 'sandbox/sandbox-run.sh'
    END
 
-   RETURN 'bash "' || script || '"' agent rt image -
+   RETURN envStr 'bash "' || script || '"' agent rt image -
           '"' || workingDir || '"' tmpFile profile
+
+
+/*--------------------------------------------------------------------*/
+/* setKnob — record a per-dispatch runtime knob on THIS adapter. It is */
+/* emitted by sandboxInvocation on the dispatch command line.          */
+/*--------------------------------------------------------------------*/
+::METHOD setKnob PRIVATE
+   EXPOSE knobs
+   USE ARG name, value
+   knobs[name] = value
+   RETURN
 
 
 /*--------------------------------------------------------------------*/
@@ -712,15 +739,15 @@
    EXPOSE workingDir scriptPath ticketId
    USE ARG prompt
 
-   CALL VALUE 'RALPHCLIP_WORKING_DIR', workingDir, 'ENVIRONMENT'
-   CALL VALUE 'RALPHCLIP_TICKET_ID', ticketId, 'ENVIRONMENT'
-
    /* Script paths are workspace-relative; the command cds into the     */
    /* agent working_dir first, so qualify the path against the           */
    /* orchestrator's cwd (the workspace) before building the command.    */
+   /* The RALPHCLIP_* variables are set on the command itself, not in    */
+   /* the shared process environment (concurrent workers would race).   */
    sp = scriptPath
    IF LEFT(sp, 1) \= '/' THEN sp = DIRECTORY() || '/' || sp
-   cmdLine = 'cd "' || workingDir || '" && bash "' || sp || '" 2>&1'
+   cmdLine = 'cd "' || workingDir || '" && env' self~scriptEnv() -
+             'bash "' || sp || '" 2>&1'
    cmdLine = self~withTimeout(cmdLine, 120)
 
    CALL TIME 'R'
@@ -751,19 +778,27 @@
    EXPOSE workingDir scriptPath ticketId
    USE ARG prompt
 
-   CALL VALUE 'RALPHCLIP_WORKING_DIR', workingDir, 'ENVIRONMENT'
-   CALL VALUE 'RALPHCLIP_TICKET_ID', ticketId, 'ENVIRONMENT'
-   CALL VALUE 'RALPHCLIP_PROMPT', prompt, 'ENVIRONMENT'
+   /* The prompt reaches the script as RALPHCLIP_PROMPT, read from a     */
+   /* temp file by the command's own shell — per-dispatch, never via    */
+   /* the shared process environment.                                    */
+   promptEnv = "RALPHCLIP_PROMPT=''"
+   tmpFile = ''
+   IF prompt \= '' THEN DO
+      tmpFile = self~writeTempPrompt(prompt)
+      promptEnv = 'RALPHCLIP_PROMPT="$(cat ' || "'" || tmpFile || "'" || ')"'
+   END
 
    sp = scriptPath
    IF LEFT(sp, 1) \= '/' THEN sp = DIRECTORY() || '/' || sp
-   cmdLine = 'cd "' || workingDir || '" && rexx "' || sp || '" 2>&1'
+   cmdLine = 'cd "' || workingDir || '" && env' self~scriptEnv() promptEnv -
+             'rexx "' || sp || '" 2>&1'
    cmdLine = self~withTimeout(cmdLine, 120)
 
    CALL TIME 'R'
    ADDRESS SYSTEM cmdLine WITH OUTPUT STEM out.
    shellRc = RC
    elapsed = TIME('E')
+   IF tmpFile \= '' THEN CALL SysFileDelete tmpFile
 
    output = self~stemToString(out.)
    durationMs = TRUNC(elapsed * 1000)
@@ -778,6 +813,16 @@
 
    res['cost'] = 0
    RETURN res
+
+
+/*--------------------------------------------------------------------*/
+/* scriptEnv — per-dispatch RALPHCLIP_* assignments for script/rexx    */
+/* agents, as arguments to env(1).                                     */
+/*--------------------------------------------------------------------*/
+::METHOD scriptEnv PRIVATE
+   EXPOSE workingDir ticketId
+   RETURN 'RALPHCLIP_WORKING_DIR="' || workingDir || '"' -
+          "RALPHCLIP_TICKET_ID='" || .FossilHelper~shellSafe(ticketId) || "'"
 
 
 /*--------------------------------------------------------------------*/
