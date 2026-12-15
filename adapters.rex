@@ -52,9 +52,10 @@
 /*--------------------------------------------------------------------*/
 ::METHOD init
    EXPOSE runtime model workingDir scriptPath ticketId skipPermissions -
-          agentName sandboxProfile sandboxImage knobs
+          agentName sandboxProfile sandboxImage knobs errFile
    USE ARG runtime, model, workingDir
    knobs = .Directory~new
+   errFile = ''
    /* Sanitise paths to prevent injection inside double-quoted shell args */
    workingDir = .FossilHelper~shellSafe(workingDir)
    model = .FossilHelper~shellSafe(model)
@@ -174,6 +175,7 @@
    res['complete']      = 0
    res['inflight']      = 0
    res['cost']          = 0
+   res['diagnostics']   = ''
    RETURN res
 
 
@@ -215,8 +217,12 @@
 /*--------------------------------------------------------------------*/
 ::METHOD classifyOutputQuality PRIVATE
    USE ARG output
-   IF LENGTH(output) < 30 & output \= '' THEN RETURN 'semantic'
    IF STRIP(output) = '' THEN RETURN 'semantic'
+   /* An agentic runtime does its work in /work and may print nothing   */
+   /* but the promise (27 characters). That is a valid result.          */
+   IF POS('<promise>COMPLETE</promise>', output) > 0 THEN RETURN ''
+   IF POS('<promise>IN_FLIGHT</promise>', output) > 0 THEN RETURN ''
+   IF LENGTH(output) < 30 THEN RETURN 'semantic'
    RETURN ''
 
 
@@ -339,6 +345,7 @@
 
    rawOutput = self~stemToString(out.)
    durationMs = TRUNC(elapsed * 1000)
+   diag = self~takeDiagnostics()
 
    output = self~extractJsonField(rawOutput, 'content')
    IF output = '' THEN output = rawOutput
@@ -374,13 +381,13 @@
                      durationMs, tokenIn, tokenOut)
       END
       ELSE DO
-         errClass = self~classifyShellError(shellRc, rawOutput)
-         errMsg = self~firstErrorLine(rawOutput)
+         PARSE VALUE self~sandboxFailure(shellRc, rawOutput, diag) WITH errClass '|' errMsg
          res = self~makeResult(.false, errClass, errMsg, rawOutput, -
                      durationMs, tokenIn, tokenOut)
       END
    END
 
+   res['diagnostics'] = diag
    res['cost'] = cost
    CALL SysFileDelete tmpFile
    RETURN res
@@ -440,6 +447,7 @@
 
    rawOutput = self~stemToString(out.)
    durationMs = TRUNC(elapsed * 1000)
+   diag = self~takeDiagnostics()
 
    output = self~extractJsonField(rawOutput, 'content')
    IF output = '' THEN output = rawOutput
@@ -478,13 +486,13 @@
                      durationMs, tokenIn, tokenOut)
       END
       ELSE DO
-         errClass = self~classifyShellError(shellRc, rawOutput)
-         errMsg = self~firstErrorLine(rawOutput)
+         PARSE VALUE self~sandboxFailure(shellRc, rawOutput, diag) WITH errClass '|' errMsg
          res = self~makeResult(.false, errClass, errMsg, rawOutput, -
                      durationMs, tokenIn, tokenOut)
       END
    END
 
+   res['diagnostics'] = diag
    res['cost'] = cost
    CALL SysFileDelete tmpFile
    RETURN res
@@ -526,6 +534,7 @@
 
    rawOutput = self~stemToString(out.)
    durationMs = TRUNC(elapsed * 1000)
+   diag = self~takeDiagnostics()
 
    output = self~extractJsonField(rawOutput, 'content')
    IF output = '' THEN output = rawOutput
@@ -566,13 +575,13 @@
                      durationMs, tokenIn, tokenOut)
       END
       ELSE DO
-         errClass = self~classifyShellError(shellRc, rawOutput)
-         errMsg = self~firstErrorLine(rawOutput)
+         PARSE VALUE self~sandboxFailure(shellRc, rawOutput, diag) WITH errClass '|' errMsg
          res = self~makeResult(.false, errClass, errMsg, rawOutput, -
                      durationMs, tokenIn, tokenOut)
       END
    END
 
+   res['diagnostics'] = diag
    res['cost'] = cost
    CALL SysFileDelete tmpFile
    RETURN res
@@ -638,7 +647,7 @@
 /* launcher fails the dispatch — never a silent un-sandboxed run.      */
 /*--------------------------------------------------------------------*/
 ::METHOD sandboxInvocation PRIVATE
-   EXPOSE workingDir agentName sandboxProfile sandboxImage knobs
+   EXPOSE workingDir agentName sandboxProfile sandboxImage knobs errFile
    USE ARG rt, tmpFile
 
    image = sandboxImage
@@ -680,8 +689,57 @@
       ELSE script = 'sandbox/sandbox-run.sh'
    END
 
+   /* stderr (launcher diagnostics, the audit manifest, the CLI's own   */
+   /* errors) goes to a per-dispatch file: stdout must stay clean for    */
+   /* cost/promise parsing, but a failure has to be classifiable and     */
+   /* explainable. takeDiagnostics reads and removes the file.           */
+   errFile = .FossilHelper~safeTmpFile('sbxerr')
+
    RETURN envStr 'bash "' || script || '"' agent rt image -
-          '"' || workingDir || '"' tmpFile profile
+          '"' || workingDir || '"' tmpFile profile '2>"' || errFile || '"'
+
+
+/*--------------------------------------------------------------------*/
+/* takeDiagnostics — stderr of the last sandboxed dispatch (capped),   */
+/* then remove its file. '' when there was none.                       */
+/*--------------------------------------------------------------------*/
+::METHOD takeDiagnostics PRIVATE
+   EXPOSE errFile
+   IF errFile = '' THEN RETURN ''
+   diag = ''
+   IF SysFileExists(errFile) THEN DO
+      diag = CHARIN(errFile, 1, MIN(CHARS(errFile), 65536))
+      CALL STREAM errFile, 'C', 'CLOSE'
+      CALL SysFileDelete errFile
+   END
+   errFile = ''
+   RETURN diag
+
+
+/*--------------------------------------------------------------------*/
+/* sandboxFailure — classify a failed sandboxed dispatch and pick its  */
+/* message, using stderr as well as stdout. Returns 'class|message'.   */
+/* Launcher exit codes 90-98 are fail-closed setup problems (podman,   */
+/* image, network, proxy, key ...): retrying cannot fix them -> fatal. */
+/*--------------------------------------------------------------------*/
+::METHOD sandboxFailure PRIVATE
+   USE ARG shellRc, output, diag
+
+   /* Drop the audit manifest line: it is not an error, and its text    */
+   /* ("timeout=900s") would trip the transient patterns.               */
+   body = ''
+   remaining = diag
+   DO WHILE remaining \= ''
+      PARSE VAR remaining line '0a'x remaining
+      IF LEFT(STRIP(line), 17) = 'sandbox-manifest:' THEN ITERATE
+      body = body || line || '0a'x
+   END
+
+   IF STRIP(body) \= '' THEN errMsg = self~firstErrorLine(body)
+   ELSE errMsg = self~firstErrorLine(output)
+
+   IF shellRc >= 90 & shellRc <= 98 THEN RETURN 'fatal|' || errMsg
+   RETURN self~classifyShellError(shellRc, body || output) || '|' || errMsg
 
 
 /*--------------------------------------------------------------------*/
@@ -905,6 +963,7 @@
 
    output = self~stemToString(out.)
    durationMs = TRUNC(elapsed * 1000)
+   diag = self~takeDiagnostics()
 
    IF shellRc = 0 THEN DO
       semantic = self~classifyOutputQuality(output)
@@ -917,12 +976,12 @@
                      durationMs, 0, 0)
    END
    ELSE DO
-      errClass = self~classifyShellError(shellRc, output)
-      errMsg = self~firstErrorLine(output)
+      PARSE VALUE self~sandboxFailure(shellRc, output, diag) WITH errClass '|' errMsg
       res = self~makeResult(.false, errClass, errMsg, output, -
                   durationMs, 0, 0)
    END
 
+   res['diagnostics'] = diag
    res['cost'] = 0
    CALL SysFileDelete tmpFile
    RETURN res

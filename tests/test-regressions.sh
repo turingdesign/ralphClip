@@ -4,12 +4,14 @@
 #
 # Runs orchestrate.rex for real (not --dry-run) against throwaway Fossil
 # repos, with a STUB `podman` on PATH standing in for the sandbox, and
-# asserts on four defects that were once live:
+# asserts on defects that were once live:
 #
 #   1. Agent output reaching a host shell   (story title injection)
 #   2. Parked tickets re-dispatched forever (ticket left in-progress)
 #   3. Agent suspension that moved nothing  (bogus `fossil ticket list`)
 #   4. Concurrent agents sharing settings   (process-environment race)
+#   5. Promise-only output rejected         (30-character minimum)
+#   6. Sandbox failures all "Unknown error" (stderr never read)
 #
 # Prerequisites: fossil, rexx (ooRexx) on PATH. No podman, API keys or
 # LLM runtimes needed.
@@ -57,7 +59,7 @@ STUB_BIN="$TMPROOT/stubbin"
 mkdir -p "$STUB_BIN"
 cat > "$STUB_BIN/podman" <<'EOF'
 #!/usr/bin/env bash
-# Stub container runtime for tests. STUB_MODE: ok | fail | file
+# Stub container runtime for tests. STUB_MODE: ok | terse | file | fail | auth
 case "${1:-}" in
   image|network|container|rm) exit 0 ;;
   run)
@@ -67,6 +69,8 @@ case "${1:-}" in
     case "${STUB_MODE:-ok}" in
       ok)   echo "Work finished exactly as the task asked."; echo "<promise>COMPLETE</promise>" ;;
       file) cat "$STUB_OUTPUT_FILE" ;;
+      terse) echo "<promise>COMPLETE</promise>" ;;
+      auth) echo "zerostack: provider returned 401 unauthorized" >&2; exit 1 ;;
       fail) echo "stub: provider error" >&2; exit 1 ;;
     esac ;;
 esac
@@ -199,6 +203,40 @@ assert_eq "beta: own model and key var, no skip flag" "6" \
   "$(grep -c '^run name=rc-beta-[0-9]* model=model-beta passenv=OPENROUTER_API_KEY skip=$' "$STUB_LOG")"
 assert_eq "gamma: own model, key var and skip flag" "6" \
   "$(grep -c '^run name=rc-gamma-[0-9]* model=model-gamma passenv=ANTHROPIC_API_KEY skip=1$' "$STUB_LOG")"
+
+#---------------------------------------------------------------------
+echo ""
+echo "--- 5. Output that is only the promise counts as complete ---"
+new_company "$TMPROOT/terse"
+STUB_LOG="$TMPROOT/terse/stub.log"
+llm_agent worker zerostack-local test-model
+add_ticket story worker "Quiet task"
+commit_setup
+run_orch STUB_MODE=terse >/dev/null
+assert_eq "terse success closes the ticket" "closed" "$(status_of 'Quiet task')"
+
+#---------------------------------------------------------------------
+echo ""
+echo "--- 6. Sandbox failures are classified and explained from stderr ---"
+new_company "$TMPROOT/diag"
+STUB_LOG="$TMPROOT/diag/stub.log"
+llm_agent worker zerostack-local test-model
+sed -i 's/max_retries = 1/max_retries = 3/' agents/worker.toml
+llm_agent keyless zerostack test-model
+add_ticket story worker "Auth task"
+add_ticket story keyless "Keyless task"
+commit_setup
+OUT=$(env -u OPENROUTER_API_KEY RALPHCLIP_SECRETS="$TMPROOT/diag/nosecrets" \
+      PATH="$STUB_BIN:$PATH" STUB_LOG="$STUB_LOG" STUB_MODE=auth \
+      rexx "$RALPHCLIP_DIR/orchestrate.rex" company.toml 2>&1 || true)
+assert_contains "CLI auth error is fatal with its message" \
+  "fatal:zerostack: provider returned 401 unauthorized" "$OUT"
+assert_eq "fatal error is not retried" "1" "$(grep -c '^run name=rc-worker-' "$STUB_LOG")"
+assert_contains "missing key is fatal with the launcher's message" \
+  "fatal:sandbox: no key for 'keyless'" "$OUT"
+assert_contains "run log keeps the stderr diagnostics" "sandbox-manifest: agent=worker" \
+  "$(cat runs/*/worker-testproj.log)"
+assert_eq "no stderr temp files left behind" "0" "$(ls /tmp/sbxerr_* 2>/dev/null | wc -l)"
 
 #---------------------------------------------------------------------
 echo ""

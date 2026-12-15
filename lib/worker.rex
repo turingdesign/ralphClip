@@ -332,6 +332,13 @@ workerRuntimeError:
    entry = entry || 'Complete:  ' res['complete']           || '0a'x
    entry = entry || '========================================' || '0a'x
    entry = entry || res['output']                           || '0a'x
+   /* stderr of a sandboxed dispatch: launcher errors, the audit        */
+   /* manifest, the CLI's own diagnostics. Kept out of 'output'.        */
+   diag = res['diagnostics']
+   IF diag \= .nil & diag \= '' THEN DO
+      entry = entry || '--- diagnostics (stderr) ---'       || '0a'x
+      entry = entry || diag                                  || '0a'x
+   END
    entry = entry || '0a'x
 
    CALL CHAROUT logFile, entry

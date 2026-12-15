@@ -117,4 +117,12 @@ covered by `tests/test-regressions.sh`:
   and the `RALPHCLIP_*` script variables were set in the orchestrator's
   process environment, which every worker in a wave shares. They now travel
   on each dispatch's own command line.
+- **Promise-only output was rejected as "suspiciously short".** An agentic
+  runtime that prints just `<promise>COMPLETE</promise>` now completes.
+- **Sandbox failures were all `transient: Unknown error`.** The dispatch's
+  stderr is now captured per dispatch (still kept out of the parsed output):
+  launcher fail-closed exits (90-98: podman, image, network, proxy, key) and
+  CLI auth errors are `fatal` with the real message and are not retried, and
+  the stderr, including the `sandbox-manifest` audit line, is written to the
+  agent's run log.
 - Tests set `USER` when it is missing (Fossil refuses to run without one).
