@@ -514,9 +514,9 @@ When an agent fails 3+ consecutive times, the orchestrator:
 
 3. **Reopen escalated tickets:**
    ```
-   fossil ticket list status=escalated assignee=<agent> --format "%u"
+   rexx review.rex list          # shows escalated and parked ticket ids
    # Then for each:
-   fossil ticket change <id> status=open
+   rexx review.rex requeue <id>
    ```
 
 4. **Run the orchestrator** — the agent will pick up work again.

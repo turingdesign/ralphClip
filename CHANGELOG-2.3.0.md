@@ -92,3 +92,29 @@ not executed.** Before first real use: `sandbox/setup-sandbox.sh` →
 - Grok Build `--model` flag in `sandbox/images/agent-entry` unverified.
 - Grok cost rates (company.toml + runGrokApi constants) — set from current
   xAI pricing.
+
+## Post-release fixes
+
+Found by running the orchestrator end to end (stub container runtime) and
+covered by `tests/test-regressions.sh`:
+
+- **Security: agent output could run on the host.** Story titles parsed from
+  an epic's output were interpolated into a shell command when looking up the
+  new ticket. The lookup now goes through `FossilHelper~latestTicketId`
+  (sanitised, direct ticket-table query).
+- **Parked tickets were re-dispatched every run.** Parking left the ticket
+  `in-progress`, so the startup sweep reopened it. Parked tickets now get
+  status `parked` (`fail_action = "skip"` sets `skipped`); requeue with
+  `rexx review.rex requeue <id>`.
+- **Suspension and the review queue queried a command Fossil does not have**
+  (`fossil ticket list <filters>`). Suspension now really escalates the
+  agent's open tickets, and `review.rex list` / `approve` see escalated,
+  awaiting-approval and parked tickets.
+- **`story:` dependencies never resolved** (compound-variable tails used the
+  value of `title`, not a field name). Dependent stories now carry the
+  resolved ticket id.
+- **Concurrent agents shared settings.** Model, key variable, skip-permissions
+  and the `RALPHCLIP_*` script variables were set in the orchestrator's
+  process environment, which every worker in a wave shares. They now travel
+  on each dispatch's own command line.
+- Tests set `USER` when it is missing (Fossil refuses to run without one).

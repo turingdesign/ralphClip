@@ -257,9 +257,9 @@ Every adapter classifies errors into one of three classes:
 
 | Action | Behaviour |
 |--------|-----------|
-| `park` | Write full error context to `parked_tasks/<name>_<timestamp>.md`, set Fossil tag `parked:<name>` |
+| `park` | Write full error context to `parked_tasks/<name>_<timestamp>.md`, set ticket status `parked` and Fossil tag `parked:<name>`. The ticket is not dispatched again until a human runs `rexx review.rex requeue <id>` |
 | `escalate` | Change ticket status to `escalated`, log to governance, notify via escalation file |
-| `skip` | Log the failure and continue processing the task queue |
+| `skip` | Log the failure, set ticket status `skipped`, and continue processing the task queue |
 
 ## Adapter Config: MCP Bridge (Stub)
 

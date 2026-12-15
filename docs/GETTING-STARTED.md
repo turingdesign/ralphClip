@@ -70,6 +70,7 @@ no money:
 cd ~/ralphclip
 rexx tests/test-unit.rex          # unit suite: expect 0 failed
 bash tests/test-dry-run.sh        # integration: temp Fossil repo + --dry-run
+bash tests/test-regressions.sh    # real runs against a stub podman: expect 0 failed
 ```
 
 Both green? RalphClip's core (TOML parsing, Fossil helpers, scheduling,
