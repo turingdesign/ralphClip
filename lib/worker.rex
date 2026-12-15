@@ -112,8 +112,23 @@
       /* without it a sandboxed dispatch fails closed. Profile/image     */
       /* are the per-agent [sandbox] overrides ('' = runtime defaults).  */
       adapter~agentName      = agentName
-      adapter~sandboxProfile = taskSpec['sandboxProfile']
-      adapter~sandboxImage   = taskSpec['sandboxImage']
+      IF currentRuntime = agentRuntime THEN DO
+         adapter~sandboxProfile = taskSpec['sandboxProfile']
+         adapter~sandboxImage   = taskSpec['sandboxImage']
+      END
+      ELSE DO
+         /* FALLBACK to a different runtime: the agent's image override */
+         /* was built for the primary CLI, and <agent>.env holds the    */
+         /* primary provider's key. Use the fallback runtime's default  */
+         /* image and its own scoped key file <agent>.<runtime>.env     */
+         /* (else the provider env var). The egress profile override is */
+         /* kept — a fallback must not widen egress — except 'local',   */
+         /* which only reaches rc-ollama.                               */
+         fbProfile = taskSpec['sandboxProfile']
+         IF fbProfile = 'local' THEN fbProfile = ''
+         adapter~sandboxProfile = fbProfile
+         adapter~secretName     = agentName || '.' || currentRuntime
+      END
 
       SAY '['agentName'] Attempt' attempt 'of' taskMaxRetries -
          '(adapter:' currentRuntime')'

@@ -46,14 +46,16 @@
 ::ATTRIBUTE agentName GET
 ::ATTRIBUTE sandboxProfile GET
 ::ATTRIBUTE sandboxImage GET
+::ATTRIBUTE secretName GET
 
 /*--------------------------------------------------------------------*/
 /* init — construct an adapter for a specific agent                    */
 /*--------------------------------------------------------------------*/
 ::METHOD init
    EXPOSE runtime model workingDir scriptPath ticketId skipPermissions -
-          agentName sandboxProfile sandboxImage knobs errFile
+          agentName sandboxProfile sandboxImage knobs errFile secretName
    USE ARG runtime, model, workingDir
+   secretName = ''
    knobs = .Directory~new
    errFile = ''
    /* Sanitise paths to prevent injection inside double-quoted shell args */
@@ -88,6 +90,13 @@
    EXPOSE sandboxProfile
    USE ARG sandboxProfile
    sandboxProfile = .FossilHelper~shellSafe(sandboxProfile)
+
+/* secretName — scoped key file (without .env) to use instead of the   */
+/* agent's own; set by the worker for a fallback runtime.              */
+::METHOD 'secretName='
+   EXPOSE secretName
+   USE ARG secretName
+   secretName = .FossilHelper~shellSafeStrict(secretName)
 
 ::METHOD 'sandboxImage='
    EXPOSE sandboxImage
@@ -647,7 +656,7 @@
 /* launcher fails the dispatch — never a silent un-sandboxed run.      */
 /*--------------------------------------------------------------------*/
 ::METHOD sandboxInvocation PRIVATE
-   EXPOSE workingDir agentName sandboxProfile sandboxImage knobs errFile
+   EXPOSE workingDir agentName sandboxProfile sandboxImage knobs errFile secretName
    USE ARG rt, tmpFile
 
    image = sandboxImage
@@ -681,6 +690,7 @@
       envStr = envStr k"='"v"'"
    END
    envStr = envStr "RC_PASSENV='"self~providerEnvVar(rt)"'"
+   envStr = envStr "RC_SECRET_NAME='"secretName"'"
 
    script = VALUE('RALPHCLIP_SANDBOX_BIN', , 'ENVIRONMENT')
    IF script = '' THEN DO

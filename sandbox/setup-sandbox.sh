@@ -39,18 +39,31 @@ echo "secrets: $SECRETS_DIR   logs: $LOG_ROOT"
 
 # ---------------------------------------------------------------------------
 say "Building images"
+# base and proxy are REQUIRED (every runtime image and the egress layer
+# depend on them). Runtime images are independent: one failed build (a CLI
+# installer that moved, a registry hiccup) must not stop the others, the
+# networks or the proxies from being set up.
+FAILED_IMAGES=()
+build_runtime() {   # build_runtime <tag> <Containerfile>
+  if podman build -t "ralphclip-agent:$1" -f "images/$2" images/; then
+    echo "  built ralphclip-agent:$1"
+  else
+    echo "WARNING: build of ralphclip-agent:$1 FAILED — agents using it will fail closed until it is rebuilt." >&2
+    FAILED_IMAGES+=("$1")
+  fi
+}
 podman build -t ralphclip-agent:base  -f images/Containerfile.base  images/
-podman build -t ralphclip-agent:gemini -f images/Containerfile.gemini images/   # research runtime
-podman build -t ralphclip-agent:claude -f images/Containerfile.claude images/
-podman build -t ralphclip-agent:grok  -f images/Containerfile.grok  images/   # official Grok Build CLI
-podman build -t ralphclip-agent:grok-api -f images/Containerfile.grok-api images/  # xAI HTTP API (curl+jq)
-podman build -t ralphclip-agent:fugu  -f images/Containerfile.fugu  images/   # Sakana Fugu HTTP API (curl+jq)
-podman build -t ralphclip-agent:zerostack -f images/Containerfile.zerostack images/  # zerostack (static Rust binary, hash-pinned)
-podman build -t ralphclip-agent:trinity -f images/Containerfile.trinity images/   # OpenRouter via curl+jq
+build_runtime gemini    Containerfile.gemini      # research runtime
+build_runtime claude    Containerfile.claude
+build_runtime grok      Containerfile.grok        # official Grok Build CLI
+build_runtime grok-api  Containerfile.grok-api    # xAI HTTP API (curl+jq)
+build_runtime fugu      Containerfile.fugu        # Sakana Fugu HTTP API (curl+jq)
+build_runtime zerostack Containerfile.zerostack   # zerostack (static Rust binary, hash-pinned)
+build_runtime trinity   Containerfile.trinity     # OpenRouter via curl+jq
 # Mistral image is a placeholder — uncomment once the Vibe CLI install is filled in:
-# podman build -t ralphclip-agent:mistral -f images/Containerfile.mistral images/
+# build_runtime mistral Containerfile.mistral
 # Derived example image (data analyst = claude + python stack):
-# podman build -t ralphclip-agent:analyst -f images/Containerfile.analyst images/
+# build_runtime analyst Containerfile.analyst
 podman build -t ralphclip-proxy:latest -f images/Containerfile.proxy images/
 
 # ---------------------------------------------------------------------------
@@ -79,6 +92,11 @@ start_proxy research tinyproxy-research.conf            # open + logged
 
 # ---------------------------------------------------------------------------
 say "Done"
+if [[ ${#FAILED_IMAGES[@]} -gt 0 ]]; then
+  echo "WARNING: these runtime images did NOT build: ${FAILED_IMAGES[*]}"
+  echo "         Everything else is set up. Fix the Containerfile and re-run this script."
+  echo
+fi
 cat <<EOF
 Next:
   1. Drop a scoped key per agent in $SECRETS_DIR/<agent>.env  (chmod 600), e.g.

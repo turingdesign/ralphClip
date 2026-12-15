@@ -80,6 +80,8 @@ logDir        = .TomlParser~get(config, 'orchestrator.log_dir', 'runs')
 /* Governance config */
 requireApproval = .TomlParser~get(config, 'governance.require_approval', '')
 maxFailures     = .TomlParser~get(config, 'governance.escalation.max_consecutive_failures', 3)
+maxGateFailures = .TomlParser~get(config, 'governance.escalation.max_gate_failures', 3)
+IF \DATATYPE(maxGateFailures, 'W') THEN maxGateFailures = 3
 notifyFile      = .TomlParser~get(config, 'governance.escalation.notification_file', -
                   '/tmp/ralphclip-escalation.txt')
 
@@ -150,35 +152,43 @@ IF preflightMode THEN DO
       SELECT
          WHEN aRuntime = 'claude' | aRuntime = 'claude-code' THEN DO
             aImg = .TomlParser~get(ac, 'sandbox.image', '')
-            errors = errors + preflightSandboxed(aName, 'claude', 'ANTHROPIC_API_KEY', aImg)
+            aProf = .TomlParser~get(ac, 'sandbox.profile', '')
+            errors = errors + preflightSandboxed(aName, 'claude', 'ANTHROPIC_API_KEY', aImg, aProf)
          END
          WHEN aRuntime = 'mistral' | aRuntime = 'mistral-vibe' THEN DO
             aImg = .TomlParser~get(ac, 'sandbox.image', '')
-            errors = errors + preflightSandboxed(aName, 'mistral', 'MISTRAL_API_KEY', aImg)
+            aProf = .TomlParser~get(ac, 'sandbox.profile', '')
+            errors = errors + preflightSandboxed(aName, 'mistral', 'MISTRAL_API_KEY', aImg, aProf)
          END
          WHEN aRuntime = 'gemini' | aRuntime = 'gemini-cli' THEN DO
             aImg = .TomlParser~get(ac, 'sandbox.image', '')
-            errors = errors + preflightSandboxed(aName, 'gemini', 'GEMINI_API_KEY', aImg)
+            aProf = .TomlParser~get(ac, 'sandbox.profile', '')
+            errors = errors + preflightSandboxed(aName, 'gemini', 'GEMINI_API_KEY', aImg, aProf)
          END
          WHEN aRuntime = 'trinity' THEN DO
             aImg = .TomlParser~get(ac, 'sandbox.image', '')
-            errors = errors + preflightSandboxed(aName, 'trinity', 'OPENROUTER_API_KEY', aImg)
+            aProf = .TomlParser~get(ac, 'sandbox.profile', '')
+            errors = errors + preflightSandboxed(aName, 'trinity', 'OPENROUTER_API_KEY', aImg, aProf)
          END
          WHEN aRuntime = 'grok' | aRuntime = 'grok-build' THEN DO
             aImg = .TomlParser~get(ac, 'sandbox.image', '')
-            errors = errors + preflightSandboxed(aName, 'grok', 'XAI_API_KEY', aImg)
+            aProf = .TomlParser~get(ac, 'sandbox.profile', '')
+            errors = errors + preflightSandboxed(aName, 'grok', 'XAI_API_KEY', aImg, aProf)
          END
          WHEN aRuntime = 'grok-api' THEN DO
             aImg = .TomlParser~get(ac, 'sandbox.image', '')
-            errors = errors + preflightSandboxed(aName, 'grok-api', 'XAI_API_KEY', aImg)
+            aProf = .TomlParser~get(ac, 'sandbox.profile', '')
+            errors = errors + preflightSandboxed(aName, 'grok-api', 'XAI_API_KEY', aImg, aProf)
          END
          WHEN aRuntime = 'fugu' | aRuntime = 'sakana' THEN DO
             aImg = .TomlParser~get(ac, 'sandbox.image', '')
-            errors = errors + preflightSandboxed(aName, 'fugu', 'SAKANA_API_KEY', aImg)
+            aProf = .TomlParser~get(ac, 'sandbox.profile', '')
+            errors = errors + preflightSandboxed(aName, 'fugu', 'SAKANA_API_KEY', aImg, aProf)
          END
          WHEN aRuntime = 'zerostack' THEN DO
             aImg = .TomlParser~get(ac, 'sandbox.image', '')
-            errors = errors + preflightSandboxed(aName, 'zerostack', 'OPENROUTER_API_KEY', aImg)
+            aProf = .TomlParser~get(ac, 'sandbox.profile', '')
+            errors = errors + preflightSandboxed(aName, 'zerostack', 'OPENROUTER_API_KEY', aImg, aProf)
          END
          WHEN aRuntime = 'zerostack-local' THEN DO
             /* local lane: no key at all; needs the image + rc-ollama up */
@@ -196,8 +206,7 @@ IF preflightMode THEN DO
                   errors = errors + 1
                END
                ELSE DO
-                  ADDRESS SYSTEM 'podman container exists rc-ollama 2>/dev/null'
-                  IF RC \= 0 THEN DO
+                  IF \containerRunning('rc-ollama') THEN DO
                      SAY '[preflight] FAIL:' aName '— rc-ollama not running (sandbox/setup-local-llm.sh)'
                      errors = errors + 1
                   END
@@ -435,6 +444,10 @@ DO p = 1 TO projectSections~items
          ITERATE
       END
       IF agentTrigger = 'manual' THEN ITERATE
+      /* cron:<5-field expr> — eligible only in runs whose start time    */
+      /* matches. The scheduler assumes this was decided at plan time.   */
+      IF LEFT(agentTrigger, 5) = 'cron:' THEN
+         IF \matchesCron(STRIP(SUBSTR(agentTrigger, 6))) THEN ITERATE
 
       adapterRuntimes = agentRuntime
       IF fallbackAdapters \= '' THEN
@@ -664,6 +677,7 @@ DO p = 1 TO projectSections~items
             gatesPassed = runQualityGates(gateType, projCode, agentWorkDir, config)
             IF gatesPassed THEN DO
                mutex~ticketClose(ticketId)
+               CALL resetGateFailures ticketId
                CALL logGov 'COMPLETED', projCode, agentName '→' ticketId
                CALL updateLearnings agentName, lastResult['output']
                CALL resetEscalation agentName
@@ -673,9 +687,30 @@ DO p = 1 TO projectSections~items
                   'post-success:'taskSafeName, runId, projCode
             END
             ELSE DO
-               mutex~ticketChange(ticketId, 'status=open')
-               CALL logGov 'GATE FAILED', projCode, agentName '→ "'ticketTitle'"'
-               totalFailed = totalFailed + 1
+               /* Reopen for rework, but only so many times: every       */
+               /* rework costs a full agent run and may file new fix     */
+               /* tickets, so an unpassable gate must reach a human.     */
+               gateFails = bumpGateFailures(ticketId)
+               IF maxGateFailures > 0 & gateFails >= maxGateFailures THEN DO
+                  ef = .EscalationWriter~write(ticketTitle, ticketId, -
+                     agentName, projCode, gateFails, attemptLog, -
+                     lastResult, taskSpec['prompt'], runId, -
+                     'Quality gate "'gateType'" failed' gateFails 'times', -
+                     'escalations')
+                  mutex~ticketChange(ticketId, 'status=escalated')
+                  CALL resetGateFailures ticketId
+                  CALL logGov 'GATE ESCALATED', projCode, -
+                     agentName '→ "'ticketTitle'" after' gateFails 'gate failures (' || ef || ')'
+                  SAY '['agentName'] Gate failed' gateFails 'times — escalated to a human.'
+                  mutex~commitAll('[escalated] task:'ticketTitle 'reason:gate run:'runId)
+                  totalParked = totalParked + 1
+               END
+               ELSE DO
+                  mutex~ticketChange(ticketId, 'status=open')
+                  CALL logGov 'GATE FAILED', projCode, -
+                     agentName '→ "'ticketTitle'" (' || gateFails || '/' || maxGateFailures || ')'
+                  totalFailed = totalFailed + 1
+               END
             END
          END
          ELSE DO
@@ -1108,6 +1143,31 @@ checkEscalation: PROCEDURE EXPOSE maxFailures notifyFile runDir
          .FossilHelper~commitAll( -
             '[escalation] agent:'agentName 'suspended after' consecutiveFails 'failures')
    END
+   RETURN
+
+/*--------------------------------------------------------------------*/
+/* bumpGateFailures / resetGateFailures — per-ticket count of quality  */
+/* gate failures, kept beside the per-agent failure counters.          */
+/*--------------------------------------------------------------------*/
+bumpGateFailures: PROCEDURE
+   PARSE ARG ticketId
+   f = 'runs/.gatefails-' || .FossilHelper~shellSafeStrict(ticketId)
+   n = 0
+   IF SysFileExists(f) THEN DO
+      prev = STRIP(CHARIN(f, 1, CHARS(f)))
+      CALL STREAM f, 'C', 'CLOSE'
+      IF DATATYPE(prev, 'W') THEN n = prev
+   END
+   n = n + 1
+   CALL SysFileDelete f
+   CALL CHAROUT f, n
+   CALL STREAM f, 'C', 'CLOSE'
+   RETURN n
+
+resetGateFailures: PROCEDURE
+   PARSE ARG ticketId
+   f = 'runs/.gatefails-' || .FossilHelper~shellSafeStrict(ticketId)
+   IF SysFileExists(f) THEN CALL SysFileDelete f
    RETURN
 
 /*--------------------------------------------------------------------*/
@@ -1621,7 +1681,7 @@ cleanupOldFiles: PROCEDURE
 /* sandbox/sandbox-run.sh so problems surface before dispatch.         */
 /*--------------------------------------------------------------------*/
 preflightSandboxed: PROCEDURE
-   PARSE ARG aName, rt, keyVar, imgOverride
+   PARSE ARG aName, rt, keyVar, imgOverride, profile
    image = imgOverride
    IF image = '' THEN image = 'ralphclip-agent:' || rt
 
@@ -1635,6 +1695,22 @@ preflightSandboxed: PROCEDURE
    IF RC \= 0 THEN DO
       SAY '[preflight] FAIL:' aName '— sandbox image' image 'not built (run sandbox/setup-sandbox.sh)'
       RETURN 1
+   END
+
+   /* The egress proxy for the agent's profile must be RUNNING (a       */
+   /* stopped container still "exists", e.g. after a reboot). Profile   */
+   /* defaults mirror AgentAdapter~defaultProfile.                      */
+   IF profile = '' THEN SELECT
+      WHEN rt = 'gemini' THEN profile = 'research'
+      WHEN rt = 'trinity' | rt = 'grok-api' | rt = 'fugu' THEN profile = 'strict'
+      OTHERWISE profile = 'standard'
+   END
+   IF WORDPOS(profile, 'standard strict research') > 0 THEN DO
+      IF \containerRunning('egress-proxy-' || profile) THEN DO
+         SAY '[preflight] FAIL:' aName '— egress proxy egress-proxy-' || profile -
+            'not running (run sandbox/setup-sandbox.sh)'
+         RETURN 1
+      END
    END
 
    secretsDir = VALUE('RALPHCLIP_SECRETS',, 'ENVIRONMENT')
@@ -1652,6 +1728,18 @@ preflightSandboxed: PROCEDURE
    END
    SAY '[preflight] FAIL:' aName '— no key:' secretFile 'missing and' keyVar 'not set'
    RETURN 1
+
+/*--------------------------------------------------------------------*/
+/* containerRunning — is a podman container actually running? ("exists" */
+/* is also true for a stopped one.)                                    */
+/*--------------------------------------------------------------------*/
+containerRunning: PROCEDURE
+   PARSE ARG cname
+   cname = .FossilHelper~shellSafeStrict(cname)
+   ADDRESS SYSTEM "podman container inspect -f '{{.State.Running}}' " || -
+      '"' || cname || '" 2>/dev/null' WITH OUTPUT STEM st.
+   IF st.0 = 0 THEN RETURN 0
+   RETURN (STRIP(st.1) = 'true')
 
 /*--------------------------------------------------------------------*/
 /* Cleanup — handle Ctrl-C gracefully                                  */

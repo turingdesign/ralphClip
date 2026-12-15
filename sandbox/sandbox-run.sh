@@ -9,6 +9,7 @@
 # Runtime knobs arrive as environment variables set by adapters.rex and are
 # forwarded into the container by name (bare --env, so values never hit argv):
 #   RC_MODEL, RC_SKIP_PERMS, RC_MAX_TURNS, RC_MAX_PRICE   (per-runtime flags)
+#   RC_SECRET_NAME — scoped key file to use instead of <agent>.env (fallbacks)
 #   RC_PASSENV  — space-separated host key var(s) to pass through when there is
 #                 no per-agent secret file (e.g. "ANTHROPIC_API_KEY")
 #
@@ -21,7 +22,12 @@ usage() { echo "usage: sandbox-run.sh <agent> <runtime> <image> <workdir> <promp
 AGENT=$1; RUNTIME=$2; IMAGE=$3; WORKDIR=$4; PROMPT_FILE=$5; PROFILE=$6
 
 SECRETS_DIR=${RALPHCLIP_SECRETS:-$HOME/.ralphclip/secrets}
-SECRET_FILE=$SECRETS_DIR/$AGENT.env
+# Scoped key file: <agent>.env, or the name adapters.rex passes in
+# RC_SECRET_NAME (a FALLBACK runtime uses <agent>.<runtime>.env, so the
+# primary provider's key is never handed to a different provider's CLI).
+SECRET_NAME=${RC_SECRET_NAME:-$AGENT}
+[[ $SECRET_NAME =~ ^[A-Za-z0-9._-]+$ && $SECRET_NAME != *..* ]] || { echo "sandbox: invalid secret name '$SECRET_NAME'" >&2; exit 96; }
+SECRET_FILE=$SECRETS_DIR/$SECRET_NAME.env
 PROXY_PORT=8888
 
 # --- profile -> concrete limits (all policy lives here, auditable in one place) ---
@@ -34,6 +40,9 @@ case $PROFILE in
   *) echo "sandbox: unknown profile '$PROFILE'" >&2; exit 90 ;;
 esac
 
+# "exists" is also true for a STOPPED container (e.g. after a reboot).
+running() { [[ "$(podman container inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" == true ]]; }
+
 # --- FAIL-CLOSED preflight: any miss aborts the dispatch; never run unsandboxed ---
 command -v podman >/dev/null     || { echo "sandbox: podman not found"             >&2; exit 91; }
 podman image exists "$IMAGE"     || { echo "sandbox: image '$IMAGE' missing"        >&2; exit 92; }
@@ -42,9 +51,9 @@ podman image exists "$IMAGE"     || { echo "sandbox: image '$IMAGE' missing"    
 if [[ $NET != none ]]; then
   podman network exists "$NET"      || { echo "sandbox: network '$NET' missing"       >&2; exit 93; }
   if [[ -n $PROXY ]]; then
-    podman container exists "$PROXY" || { echo "sandbox: egress proxy '$PROXY' not running" >&2; exit 97; }
+    running "$PROXY" || { echo "sandbox: egress proxy '$PROXY' not running (run sandbox/setup-sandbox.sh)" >&2; exit 97; }
   elif [[ $PROFILE == local ]]; then
-    podman container exists rc-ollama || { echo "sandbox: rc-ollama not running (run sandbox/setup-local-llm.sh)" >&2; exit 98; }
+    running rc-ollama || { echo "sandbox: rc-ollama not running (run sandbox/setup-local-llm.sh)" >&2; exit 98; }
   fi
 fi
 

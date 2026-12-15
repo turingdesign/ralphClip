@@ -125,4 +125,21 @@ covered by `tests/test-regressions.sh`:
   CLI auth errors are `fatal` with the real message and are not retried, and
   the stderr, including the `sandbox-manifest` audit line, is written to the
   agent's run log.
+- **`cron:` triggers were never evaluated**, so a `cron:` agent ran on every
+  invocation. The expression is now matched against the run's start time.
+- **A stopped egress proxy or `rc-ollama` passed the checks** (`podman
+  container exists` is true for a stopped container). The launcher and
+  `--preflight` now require it to be running; `--preflight` also checks the
+  proxy for each agent's profile.
+- **Fallback runtimes ran in the primary's image with the primary's key.** A
+  fallback now uses its own runtime's default image and its own scoped key
+  file `<agent>.<runtime>.env` (else the provider env var). The egress
+  profile override is kept, except `local`.
+- **Quality-gate failures reopened the ticket without limit.** After
+  `[governance.escalation] max_gate_failures` (default 3) the ticket is
+  escalated with an escalation document.
+- **One failed runtime image build aborted `setup-sandbox.sh`** before the
+  remaining images, networks and proxies. Runtime images now build
+  independently and failures are listed at the end; `base` and the proxy
+  image are still required.
 - Tests set `USER` when it is missing (Fossil refuses to run without one).
