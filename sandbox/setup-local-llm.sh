@@ -16,9 +16,10 @@
 #   ./setup-local-llm.sh --pull <model>   # pull another model later
 #
 # Idempotent: safe to re-run. Model weights persist in the rc-ollama-models
-# volume across restarts and reboots (rc-ollama itself restarts on boot via
-# --restart=always under a podman systemd user service if you have one; else
-# re-run this script after reboot).
+# volume across restarts and reboots. rc-ollama is created --restart=always,
+# which under rootless podman needs the podman-restart user service; without
+# it, re-run this script after a reboot. A stopped rc-ollama is caught by
+# --preflight and fails the dispatch closed.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -39,7 +40,7 @@ podman network exists egress-uplink || { echo "egress-uplink missing — run ./s
 # 3. the ollama server, dual-homed like the tinyproxy containers
 if ! podman container exists rc-ollama; then
   podman volume exists rc-ollama-models || podman volume create rc-ollama-models >/dev/null
-  podman run -d --name rc-ollama \
+  podman run -d --name rc-ollama --restart=always \
     --network egress-local \
     --volume rc-ollama-models:/root/.ollama \
     --memory "${RALPHCLIP_OLLAMA_MEM:-8g}" \

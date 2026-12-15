@@ -39,6 +39,7 @@ on_fail = "park"
 
 [governance.escalation]
 max_consecutive_failures = 3
+max_gate_failures = 3                # quality-gate failures per ticket before it is escalated (0 = no cap)
 notification_file = "/tmp/ralphclip-escalation.txt"
 
 # --- Cost Accounting ---
@@ -174,6 +175,9 @@ trigger = "ticket"                   # ticket (default) | after:<agent> | always
 
 # --- Error Recovery & Retry (v2) ---
 fallback_adapters = ["gemini-cli", "mistral-vibe"]  # ordered adapter cascade on failure
+# A fallback runtime runs in ITS OWN default image (not [sandbox].image) and
+# takes its key from ~/.ralphclip/secrets/<agent>.<runtime>.env, else the
+# provider env var — never from <agent>.env, which holds the primary's key.
 max_retries = 3                      # total attempts (primary + fallbacks)
 backoff = "exponential"              # fixed | linear | exponential
 backoff_base_seconds = 5             # base wait time between retries
