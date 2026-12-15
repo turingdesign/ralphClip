@@ -3,6 +3,7 @@
 # Build:  podman build -t ralphclip-agent:gemini -f Containerfile.gemini .
 FROM ralphclip-agent:base
 USER root
-# TODO: pin to the version you've validated.
-RUN npm install -g @google/gemini-cli@latest
+# Pinned (latest at the time of pinning; not yet exercised in a live run).
+ARG GEMINI_CLI_VERSION=0.73.0
+RUN npm install -g "@google/gemini-cli@${GEMINI_CLI_VERSION}"
 USER agent

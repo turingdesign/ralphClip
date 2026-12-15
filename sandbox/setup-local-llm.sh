@@ -23,7 +23,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-OLLAMA_IMAGE=${RALPHCLIP_OLLAMA_IMAGE:-docker.io/ollama/ollama:latest}
+# Pinned release (not :latest); override or bump deliberately.
+OLLAMA_IMAGE=${RALPHCLIP_OLLAMA_IMAGE:-docker.io/ollama/ollama:0.40.22}
 MODELS=("$@")
 if [[ ${#MODELS[@]} -eq 0 ]]; then MODELS=(llama3.1); fi
 if [[ "${1:-}" == "--pull" ]]; then shift; MODELS=("$@"); fi

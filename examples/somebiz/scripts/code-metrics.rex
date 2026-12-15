@@ -89,6 +89,8 @@ tmpFile = '/tmp/ralphclip_metrics_'RANDOM(100000)'.md'
 CALL CHAROUT tmpFile, report
 CALL STREAM tmpFile, 'C', 'CLOSE'
 ADDRESS SYSTEM 'fossil wiki commit "Metrics/CodeHealth" <' tmpFile '2>/dev/null'
+IF RC \= 0 THEN   /* first run: the page does not exist yet */
+   ADDRESS SYSTEM 'fossil wiki create "Metrics/CodeHealth" <' tmpFile '2>/dev/null'
 CALL SysFileDelete tmpFile
 
 /*--------------------------------------------------------------------*/

@@ -14,6 +14,8 @@
 /*   tracer~finish()                                                   */
 /*--------------------------------------------------------------------*/
 
+.environment~put(.TraceWriter, 'TRACEWRITER')
+
 ::CLASS TraceWriter PUBLIC
 
 ::ATTRIBUTE runId       GET
@@ -203,10 +205,8 @@
    USE ARG adapter, tokensIn, tokensOut
 
    IF adapter = '' THEN RETURN 0
-   IF \costTable~hasIndex(adapter) THEN RETURN 0
-
-   rates = costTable[adapter]
-   IF \rates~isA(.Directory) THEN RETURN 0
+   rates = .TraceWriter~ratesFor(costTable, adapter, '')
+   IF rates = .nil THEN RETURN 0
 
    inputRate  = 0
    outputRate = 0
@@ -251,6 +251,53 @@
 
 
 /*--------------------------------------------------------------------*/
+/* ratesFor — the rate entry (Directory with 'input'/'output', USD per  */
+/* million tokens) for a dispatch, or .nil. This is the ONE lookup used */
+/* by both budget accounting (adapters) and trace estimates. Most       */
+/* specific key wins:                                                   */
+/*   1. the agent's model name          [cost_per_million_tokens.<model>]*/
+/*   2. a runtime variant               trinity-mini | trinity-large |   */
+/*                                      grok-api-fast | fugu-ultra       */
+/*   3. the runtime as written          claude, gemini, zerostack ...    */
+/*   4. the runtime's other name        claude <-> claude-code, etc.     */
+/*--------------------------------------------------------------------*/
+::METHOD ratesFor CLASS
+   USE ARG costTable, runtime, model
+   IF costTable = .nil THEN RETURN .nil
+   IF ARG(3, 'O') THEN model = ''
+
+   keys = .Array~new
+   IF model \= '' THEN keys~append(model)
+   SELECT
+      WHEN runtime = 'trinity' THEN DO
+         IF POS('mini', model) > 0 THEN keys~append('trinity-mini')
+         ELSE keys~append('trinity-large')
+      END
+      WHEN runtime = 'grok-api' THEN
+         IF POS('fast', model) > 0 | POS('mini', model) > 0 THEN keys~append('grok-api-fast')
+      WHEN runtime = 'fugu' | runtime = 'sakana' THEN
+         IF POS('ultra', model) > 0 THEN keys~append('fugu-ultra')
+      OTHERWISE NOP
+   END
+   keys~append(runtime)
+   pairs = 'claude claude-code gemini gemini-cli mistral mistral-vibe' -
+           'grok grok-build fugu sakana script bash rexx oorexx'
+   p = WORDPOS(runtime, pairs)
+   IF p > 0 THEN DO
+      IF p // 2 = 1 THEN keys~append(WORD(pairs, p + 1))
+      ELSE keys~append(WORD(pairs, p - 1))
+   END
+
+   DO i = 1 TO keys~items
+      k = keys[i]
+      IF costTable~hasIndex(k) THEN DO
+         entry = costTable[k]
+         IF entry~isA(.Directory) THEN RETURN entry
+      END
+   END
+   RETURN .nil
+
+/*--------------------------------------------------------------------*/
 /* buildCostTable — parse cost_per_million_tokens from a config Dir     */
 /* Returns a Directory of Directories suitable for the TraceWriter.    */
 /*                                                                     */
@@ -266,15 +313,26 @@
    costTable = .Directory~new
 
    /* Default cost table */
+   /* Defaults, USD per million tokens (input, output). They are list   */
+   /* prices at the time of writing: override any of them in            */
+   /* company.toml. 0/0 on an LLM runtime means "no rate known" — spend */
+   /* is then recorded as $0 and flagged unpriced.                      */
    defaults = .Array~of( ,
-      'claude-code',  3.00,  15.00, ,
-      'gemini-cli',   0.50,   1.50, ,
-      'mistral-vibe', 0.25,   0.75, ,
-      'trinity-mini', 0.045,  0.15, ,
-      'trinity-large', 0.50,  0.90, ,
-      'bash',         0.00,   0.00, ,
-      'oorexx',       0.00,   0.00, ,
-      'mcp-bridge',   0.00,   0.00  )
+      'claude-code',   3.00,  15.00, ,
+      'gemini-cli',    0.50,   1.50, ,
+      'mistral-vibe',  0.25,   0.75, ,
+      'trinity-mini',  0.045,  0.15, ,
+      'trinity-large', 0.50,   0.90, ,
+      'grok',          3.00,  15.00, ,
+      'grok-api',      3.00,  15.00, ,
+      'grok-api-fast', 0.20,   0.50, ,
+      'fugu',          0.00,   0.00, ,
+      'fugu-ultra',    5.00,  30.00, ,
+      'zerostack',     0.50,   2.00, ,
+      'zerostack-local', 0.00, 0.00, ,
+      'bash',          0.00,   0.00, ,
+      'oorexx',        0.00,   0.00, ,
+      'mcp-bridge',    0.00,   0.00  )
 
    /* Populate defaults */
    DO i = 1 TO defaults~items BY 3
@@ -290,9 +348,18 @@
       supplier = config~supplier
       DO WHILE supplier~available
          key = supplier~index
-         IF LEFT(key, 25) = 'cost_per_million_tokens.' THEN DO
-            rest = SUBSTR(key, 26)
-            PARSE VAR rest adapterName '.' field
+         prefix = 'cost_per_million_tokens.'
+         IF LEFT(key, LENGTH(prefix)) = prefix THEN DO
+            /* <name>.<input|output>: split at the LAST dot, because a  */
+            /* model name may itself contain dots (llama3.1, grok-4.3). */
+            rest = SUBSTR(key, LENGTH(prefix) + 1)
+            dot = LASTPOS('.', rest)
+            IF dot < 2 THEN DO
+               supplier~next
+               ITERATE
+            END
+            adapterName = LEFT(rest, dot - 1)
+            field = SUBSTR(rest, dot + 1)
             IF \costTable~hasIndex(adapterName) THEN DO
                entry = .Directory~new
                costTable[adapterName] = entry

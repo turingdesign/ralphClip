@@ -74,9 +74,12 @@ claude --version
 
 ### Mistral Vibe
 ```bash
-curl -LsSf https://mistral.ai/vibe/install.sh | bash
-vibe --setup
-# Enter your Mistral API key when prompted
+# Nothing to install on the host: Vibe runs inside the sandbox image
+# (ralphclip-agent:mistral, pinned to v3.2.3 and hash-verified), built by
+# sandbox/setup-sandbox.sh. Provide the key as a scoped file
+# ~/.ralphclip/secrets/<agent>.env containing MISTRAL_API_KEY=..., or export
+# MISTRAL_API_KEY. The agent's `model` is passed as Vibe's --model alias
+# (e.g. devstral-2).
 ```
 
 ### Gemini CLI (Google)

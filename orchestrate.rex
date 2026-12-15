@@ -108,6 +108,8 @@ SAY '================================================================'
 /* Initialise cost table and tracer                                    */
 /*--------------------------------------------------------------------*/
 costTable = .TraceWriter~buildCostTable(config)
+/* The same table prices budget accounting in the adapters. */
+.environment~put(costTable, 'RALPHCLIP.COSTTABLE')
 tracer = .TraceWriter~new(runId, 'traces', costTable, RALPHCLIP_VERSION)
 tracer~start()
 tracer~span('orchestrator.init', '', .FossilHelper~isoTimestamp(), -
@@ -229,6 +231,22 @@ IF preflightMode THEN DO
             ELSE SAY '[preflight] OK:' aName '— rexx runtime'
          END
          OTHERWISE SAY '[preflight] WARN:' aName '— unknown runtime:' aRuntime
+      END
+
+      /* Budgets only work if spend can be priced. Claude and Mistral     */
+      /* report their own cost; every other paid LLM runtime needs a rate. */
+      IF WORDPOS(aRuntime, 'gemini gemini-cli trinity grok grok-build grok-api fugu sakana zerostack') > 0 THEN DO
+         aModel = .TomlParser~get(ac, 'model', '')
+         aRates = .TraceWriter~ratesFor(costTable, aRuntime, aModel)
+         priced = 0
+         IF aRates \= .nil THEN DO
+            IF aRates~hasIndex('input') THEN IF aRates['input'] > 0 THEN priced = 1
+            IF aRates~hasIndex('output') THEN IF aRates['output'] > 0 THEN priced = 1
+         END
+         IF \priced THEN
+            SAY '[preflight] WARN:' aName '— no rate for runtime' aRuntime -
+               '(model "' || aModel || '"): spend will record as $0 and budgets will not' -
+               'trip. Set [cost_per_million_tokens.<model or runtime>] in company.toml.'
       END
 
       /* Check working directory */

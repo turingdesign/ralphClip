@@ -29,17 +29,22 @@ toml_get() {
 wiki_commit() {
     local page="$1"
     shift
-    echo "$@" | fossil wiki commit "$page" 2>/dev/null && \
-        echo "  Created: $page" || \
-        echo "  Updated: $page"
+    printf '%s\n' "$*" | wiki_commit_pipe "$page"
 }
 
 # Commit a wiki page from a heredoc (pipe usage)
 wiki_commit_pipe() {
     local page="$1"
-    fossil wiki commit "$page" 2>/dev/null && \
-        echo "  Created: $page" || \
+    # "wiki commit" only updates an existing page; a new one needs "create".
+    local body
+    body="$(cat)"
+    if printf '%s\n' "$body" | fossil wiki commit "$page" 2>/dev/null; then
         echo "  Updated: $page"
+    elif printf '%s\n' "$body" | fossil wiki create "$page" 2>/dev/null; then
+        echo "  Created: $page"
+    else
+        echo "  FAILED:  $page" >&2
+    fi
 }
 
 echo "================================================================"

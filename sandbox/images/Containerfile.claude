@@ -5,6 +5,9 @@
 # runtime changes" gap).
 FROM ralphclip-agent:base
 USER root
-# TODO: pin to the version you've validated.
-RUN npm install -g @anthropic-ai/claude-code@latest
+# Pinned (latest at the time of pinning; not yet exercised in a live run).
+# agent-entry relies on this version's `-p --output-format json` result shape
+# (.result, .total_cost_usd, .usage) — re-check it when you bump the pin.
+ARG CLAUDE_CODE_VERSION=2.1.347
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
 USER agent

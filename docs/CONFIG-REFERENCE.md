@@ -43,8 +43,22 @@ max_gate_failures = 3                # quality-gate failures per ticket before i
 notification_file = "/tmp/ralphclip-escalation.txt"
 
 # --- Cost Accounting ---
-# Rates per million tokens. Used by the tracer for cost estimates.
-# Override defaults here if pricing changes.
+# USD per million tokens. ONE table prices both budget enforcement (the
+# Budget wiki page, project/agent/company caps) and the trace reports.
+# Lookup, most specific first:
+#   1. the agent's model name   [cost_per_million_tokens.<model>]
+#   2. a runtime variant        trinity-mini | trinity-large | grok-api-fast | fugu-ultra
+#   3. the runtime              claude, gemini, mistral, grok, grok-api, fugu, zerostack
+#      (claude-code / gemini-cli / mistral-vibe are accepted as the same thing)
+# How each runtime's spend is obtained (shown in the run log as the cost source):
+#   reported   claude, mistral  — the CLI's own cost figure; the table is not used
+#   tokens     trinity, grok-api, fugu — real token counts x these rates
+#   estimated  gemini, grok, zerostack — tokens guessed from prompt and output
+#              word counts x these rates. An UNDERCOUNT for agentic runs
+#              (tool-call turns are invisible): treat those budgets as soft.
+#   unpriced   no rate, or 0/0: spend records as $0 and budgets cannot trip.
+#              `--preflight` warns about every agent in this state.
+# The built-in defaults are list prices at the time of writing — set your own.
 
 [cost_per_million_tokens.claude-code]
 input = 3.00
@@ -66,19 +80,23 @@ output = 0.15
 input = 0.50
 output = 0.90
 
-# Grok — set from current xAI pricing before first use (rates change;
-# do not trust stale numbers). The grok-api adapter also carries its own
-# in-file estimate constants with the same caveat.
-# [cost_per_million_tokens.grok]
-# input  = 0.00    # TODO: current xAI pricing
-# output = 0.00    # TODO: current xAI pricing
+# Grok — built-in defaults are 3.00/15.00 (grok, grok-api) and 0.20/0.50
+# (grok-api-fast, used for '-fast'/'mini' models). Verify against current
+# xAI pricing.
 # [cost_per_million_tokens.grok-api]
-# input  = 0.00    # TODO: current xAI pricing
-# output = 0.00    # TODO: current xAI pricing
+# input  = 3.00
+# output = 15.00
+
+# zerostack (cloud lane) — default 0.50/2.00 is a placeholder: OpenRouter
+# prices vary by model, so key the rate by the model you actually use.
+# [cost_per_million_tokens.deepseek/deepseek-v4-flash]
+# input  = 0.00
+# output = 0.00
 
 # Sakana Fugu — fugu-ultra launch pricing (June 2026) was 5.00/30.00 at
-# standard context; verify in the Sakana console. Standard 'fugu' rates were
-# not verifiable at authoring time. EITHER WAY tracked spend UNDERCOUNTS:
+# standard context; verify in the Sakana console. Standard 'fugu' has NO
+# default rate (unverifiable at authoring time), so it is unpriced until you
+# set one here. EITHER WAY tracked spend UNDERCOUNTS:
 # Fugu bills internal orchestration tokens outside prompt/completion counts
 # (see docs/RUNTIME-FUGU.md) — reconcile against the console.
 # [cost_per_million_tokens.fugu]
@@ -280,10 +298,10 @@ Current behaviour: logs the would-be MCP JSON-RPC `tools/call` request to `debug
 
 | Value | Binary/Method | Headless Flag | Cost Tracking | Aliases |
 |-------|---------------|---------------|---------------|---------|
-| `claude` | `claude` | `-p --model <m>` | Parsed from output | `claude-code` |
-| `mistral` | `vibe` | `--prompt <p> --max-price <$>` | Parsed from output | `mistral-vibe` |
-| `trinity` | OpenRouter API via `curl` | N/A (API call) | Parsed from API response | |
-| `gemini` | `gemini` | `-p --output-format json` | Estimated from tokens | `gemini-cli` |
+| `claude` | `claude` | `-p --model <m> --output-format json` | Reported by the CLI | `claude-code` |
+| `mistral` | `vibe` | `--prompt-file <f> --max-turns <n> --max-price <$> --model <alias>` | Reported by the CLI (`export.json`) | `mistral-vibe` |
+| `trinity` | OpenRouter API via `curl` | N/A (API call) | Real tokens x rate table | |
+| `gemini` | `gemini` | `--yolo` | Estimated tokens x rate table | `gemini-cli` |
 | `script` | `bash` | N/A | Always $0.00 | `bash` |
 | `rexx` | `rexx` | N/A | Always $0.00 | `oorexx` |
 | `mcp-bridge` | (stub) | N/A | $0.00 | |
