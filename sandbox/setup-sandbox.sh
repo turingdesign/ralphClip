@@ -55,13 +55,12 @@ build_runtime() {   # build_runtime <tag> <Containerfile>
 podman build -t ralphclip-agent:base  -f images/Containerfile.base  images/
 build_runtime gemini    Containerfile.gemini      # research runtime
 build_runtime claude    Containerfile.claude
-build_runtime grok      Containerfile.grok        # official Grok Build CLI
+build_runtime grok      Containerfile.grok        # Grok Build CLI — EXPERIMENTAL: unpinned installer; prefer grok-api
 build_runtime grok-api  Containerfile.grok-api    # xAI HTTP API (curl+jq)
 build_runtime fugu      Containerfile.fugu        # Sakana Fugu HTTP API (curl+jq)
 build_runtime zerostack Containerfile.zerostack   # zerostack (static Rust binary, hash-pinned)
 build_runtime trinity   Containerfile.trinity     # OpenRouter via curl+jq
-# Mistral image is a placeholder — uncomment once the Vibe CLI install is filled in:
-# build_runtime mistral Containerfile.mistral
+build_runtime mistral   Containerfile.mistral     # Mistral Vibe (PyPI wheel, hash-pinned)
 # Derived example image (data analyst = claude + python stack):
 # build_runtime analyst Containerfile.analyst
 podman build -t ralphclip-proxy:latest -f images/Containerfile.proxy images/

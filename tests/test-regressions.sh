@@ -17,6 +17,9 @@
 #   9. Fallback runtime in the wrong image  (and handed the primary's key)
 #  10. Quality-gate rework with no cap      (reopened forever)
 #  11. One failed image build aborting setup
+#  12. Budgets priced from hard-coded guesses (company.toml rates ignored,
+#      Claude cost always $0)
+#  13. agent-entry usage reporting for Claude Code and Mistral Vibe
 #
 # Prerequisites: fossil, rexx (ooRexx) on PATH. No podman, API keys or
 # LLM runtimes needed.
@@ -90,6 +93,9 @@ case "${1:-}" in
       ok)   echo "Work finished exactly as the task asked."; echo "<promise>COMPLETE</promise>" ;;
       file) cat "$STUB_OUTPUT_FILE" ;;
       terse) echo "<promise>COMPLETE</promise>" ;;
+      usage) echo "Work finished exactly as the task asked."; echo "<promise>COMPLETE</promise>"
+             echo "RALPHCLIP_USAGE: cost_usd=0.1234 input_tokens=1000 output_tokens=200" ;;
+      json)  echo '{"choices":[{"message":{"content":"All done. <promise>COMPLETE</promise>"}}],"usage":{"prompt_tokens":1000,"completion_tokens":2000}}' ;;
       auth) echo "zerostack: provider returned 401 unauthorized" >&2; exit 1 ;;
       fail) echo "stub: provider error" >&2; exit 1 ;;
     esac ;;
@@ -372,6 +378,101 @@ env PATH="$STUB_BIN:$PATH" STUB_LOG="$STUB_LOG" STUB_BUILD_FAIL=ralphclip-agent:
 RC=$?
 set -e
 assert_eq "a failed BASE image still aborts setup" "125" "$RC"
+
+#---------------------------------------------------------------------
+echo ""
+echo "--- 12. Spend is priced from one table, and a reported cost wins ---"
+new_company "$TMPROOT/price"
+STUB_LOG="$TMPROOT/price/stub.log"
+printf '%s\n' '' '[cost_per_million_tokens.trinity-test]' 'input = 10.00' 'output = 20.00' >> company.toml
+llm_agent reporter claude sonnet
+llm_agent counter trinity trinity-test
+llm_agent guesser zerostack some/model
+llm_agent unknown fugu fugu
+add_ticket story reporter "Reported task"
+commit_setup
+KEYS="ANTHROPIC_API_KEY=dummy OPENROUTER_API_KEY=dummy SAKANA_API_KEY=dummy"
+run_orch STUB_MODE=usage $KEYS >/dev/null
+BUDGET=$(fossil wiki export Budget 2>/dev/null || true)
+assert_contains "CLI-reported cost is recorded as spend" "spent: 0.1234" "$BUDGET"
+LOG=$(cat runs/*/reporter-testproj.log)
+assert_contains "run log shows the cost was reported" "(reported)" "$LOG"
+assert_contains "run log shows reported tokens" "1000 in / 200 out" "$LOG"
+if echo "$LOG" | grep -q "RALPHCLIP_USAGE"; then
+  echo "  FAIL: usage line leaked into the agent output"; FAIL=$((FAIL + 1))
+else
+  echo "  PASS: usage line is removed from the agent output"; PASS=$((PASS + 1))
+fi
+add_ticket story counter "Counted task"
+run_orch STUB_MODE=json $KEYS >/dev/null
+# 1000 in x $10/M + 2000 out x $20/M = 0.05, on top of 0.1234
+assert_contains "company.toml rate keyed by model prices real tokens" "counter: 0.0500" "$(fossil wiki export Budget 2>/dev/null || true)"
+assert_contains "run log shows token pricing" "(tokens)" "$(cat runs/*/counter-testproj.log)"
+add_ticket story guesser "Guessed task"
+run_orch STUB_MODE=ok $KEYS >/dev/null
+assert_contains "no usage data falls back to an estimate" "(estimated)" "$(cat runs/*/guesser-testproj.log)"
+add_ticket story unknown "Unpriced task"
+OUT=$(run_orch STUB_MODE=json $KEYS)
+assert_contains "a runtime with no rate is flagged at dispatch" "no rate configured for fugu" "$OUT"
+PRE=$(env PATH="$STUB_BIN:$PATH" STUB_LOG="$STUB_LOG" $KEYS \
+      rexx "$RALPHCLIP_DIR/orchestrate.rex" company.toml --preflight 2>&1 || true)
+assert_contains "preflight warns about the unpriced agent" "WARN: unknown — no rate for runtime fugu" "$PRE"
+if echo "$PRE" | grep -q "WARN: counter"; then
+  echo "  FAIL: preflight warned about a priced agent"; FAIL=$((FAIL + 1))
+else
+  echo "  PASS: preflight does not warn about priced agents"; PASS=$((PASS + 1))
+fi
+
+#---------------------------------------------------------------------
+echo ""
+echo "--- 13. agent-entry reports usage for Claude Code and Mistral Vibe ---"
+if ! command -v jq >/dev/null 2>&1; then
+  echo "  SKIP: jq not found (it is in the agent base image)"
+else
+  FAKE="$TMPROOT/fakecli"; mkdir -p "$FAKE"
+  cat > "$FAKE/claude" <<'FAKECLI'
+#!/usr/bin/env bash
+echo "claude $*" > "$FAKE_ARGS"
+cat >/dev/null
+if [ -n "${FAKE_PLAIN:-}" ]; then echo "plain text answer"; exit 0; fi
+echo '{"type":"result","subtype":"success","is_error":false,"result":"Hello \"world\"\n<promise>COMPLETE</promise>","total_cost_usd":0.0421,"usage":{"input_tokens":10,"cache_creation_input_tokens":100,"cache_read_input_tokens":1000,"output_tokens":50}}'
+FAKECLI
+  cat > "$FAKE/vibe" <<'FAKECLI'
+#!/usr/bin/env bash
+echo "vibe $*" > "$FAKE_ARGS"
+dir=""; prev=""
+for a in "$@"; do [ "$prev" = "--output-dir" ] && dir="$a"; prev="$a"; done
+echo '{"outcome":"finished","cost_usd":0.25,"usage":{"input_tokens":500,"output_tokens":40},"subagents":[{"cost_usd":0.5,"usage":{"input_tokens":100,"output_tokens":10}}]}' > "$dir/export.json"
+echo "Vibe finished the task."
+exit "${FAKE_RC:-0}"
+FAKECLI
+  chmod +x "$FAKE/claude" "$FAKE/vibe"
+  echo "do the thing" > "$TMPROOT/fake.prompt"
+  ENTRY="$RALPHCLIP_DIR/sandbox/images/agent-entry"
+  entry() { env PATH="$FAKE:$PATH" FAKE_ARGS="$TMPROOT/fake.args" RC_PROMPT_FILE="$TMPROOT/fake.prompt" "$@"; }
+
+  OUT=$(entry RC_MODEL=sonnet bash "$ENTRY" claude)
+  assert_eq "claude: answer text, then the usage line" \
+    'Hello "world"|<promise>COMPLETE</promise>|RALPHCLIP_USAGE: cost_usd=0.0421 input_tokens=1110 output_tokens=50' \
+    "$(echo "$OUT" | paste -sd'|')"
+  assert_contains "claude: JSON output requested with the agent's model" \
+    "-p --model sonnet --output-format json" "$(cat "$TMPROOT/fake.args")"
+  OUT=$(entry RC_MODEL=sonnet FAKE_PLAIN=1 bash "$ENTRY" claude)
+  assert_eq "claude: non-JSON output passes through untouched" "plain text answer" "$OUT"
+
+  OUT=$(entry RC_MODEL=devstral-2 bash "$ENTRY" mistral)
+  assert_eq "mistral: output, then usage including subagents" \
+    'Vibe finished the task.|RALPHCLIP_USAGE: cost_usd=0.75 input_tokens=600 output_tokens=50' \
+    "$(echo "$OUT" | paste -sd'|')"
+  ARGS=$(cat "$TMPROOT/fake.args")
+  assert_contains "mistral: prompt file and approval flags" "--auto-approve --trust" "$ARGS"
+  assert_contains "mistral: limits passed" "--max-turns 50 --max-price 0.50" "$ARGS"
+  assert_contains "mistral: model passed" "--model devstral-2" "$ARGS"
+  set +e
+  entry FAKE_RC=3 bash "$ENTRY" mistral >/dev/null; RC=$?
+  set -e
+  assert_eq "mistral: the CLI's exit code is preserved" "3" "$RC"
+fi
 
 #---------------------------------------------------------------------
 echo ""

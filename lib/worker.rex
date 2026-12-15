@@ -156,6 +156,9 @@
          IF runCost > 0 THEN
             mutex~recordCost(projCode, agentName, ticketId, runCost)
          totalCost = totalCost + runCost
+         IF iterResult['cost_source'] = 'unpriced' THEN
+            SAY '['agentName'] WARNING: no rate configured for' currentRuntime -
+               '— this run is recorded as $0 (set [cost_per_million_tokens] in company.toml)'
 
          /* Log output (file per agent — no contention) */
          self~logOutput(runDir, agentName, projCode, -
@@ -340,7 +343,9 @@ workerRuntimeError:
    entry = entry || 'OK:        ' res['ok']                 || '0a'x
    entry = entry || 'Error:     ' res['error_class'] -
                      ':' res['error_message']               || '0a'x
-   entry = entry || 'Cost:      $' res['cost']              || '0a'x
+   costSource = res['cost_source']
+   IF costSource = .nil THEN costSource = ''
+   entry = entry || 'Cost:      $' res['cost'] '('costSource')' || '0a'x
    entry = entry || 'Duration:  ' res['duration_ms'] 'ms'   || '0a'x
    entry = entry || 'Tokens:    ' res['token_in'] 'in /' -
                      res['token_out'] 'out'                 || '0a'x

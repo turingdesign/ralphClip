@@ -106,7 +106,11 @@
    tmpFile = .FossilHelper~safeTmpFile('wiki')
    CALL CHAROUT tmpFile, content
    CALL STREAM tmpFile, 'C', 'CLOSE'
+   /* "wiki commit" only UPDATES: on a page that does not exist yet it   */
+   /* fails ("no such wiki page"), so fall back to "wiki create".        */
    ADDRESS SYSTEM 'fossil wiki commit "' || pageName || '" <' tmpFile '2>/dev/null'
+   IF RC \= 0 THEN
+      ADDRESS SYSTEM 'fossil wiki create "' || pageName || '" <' tmpFile '2>/dev/null'
    CALL SysFileDelete tmpFile
    RETURN
 

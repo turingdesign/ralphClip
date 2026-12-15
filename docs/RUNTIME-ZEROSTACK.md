@@ -40,10 +40,12 @@ a long-horizon ticket, set on the agent's dispatch env: `RC_ZS_LOOP_MAX`
 inside `/work` each iteration). The `<promise>COMPLETE</promise>` in stdout
 remains the only success signal either way.
 
-Cost: the CLI prints no usage in `-p` mode, so the cloud lane's cost is
-**estimated from output volume** (same approach as grok/gemini) — treat the
-Budget page as approximate for these agents. The local lane reports a genuine
-$0.
+Cost: the CLI prints no usage in `-p` mode, so the cloud lane's tokens are
+**estimated from the prompt and output word counts** and priced from
+`[cost_per_million_tokens]` in company.toml — key a rate by your model name
+(the built-in 0.50/2.00 is a placeholder). Tool-call turns are invisible to
+this estimate, so it undercounts: treat the Budget page as approximate for
+these agents. The local lane reports a genuine $0.
 
 ## Setup
 

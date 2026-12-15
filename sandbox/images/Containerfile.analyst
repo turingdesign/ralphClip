@@ -3,8 +3,9 @@
 # Build:  podman build -t ralphclip-agent:analyst -f Containerfile.analyst .
 FROM ralphclip-agent:base
 USER root
-# Claude Code runtime (TODO: pin to a validated version)
-RUN npm install -g @anthropic-ai/claude-code@latest
+# Claude Code runtime — keep in step with Containerfile.claude.
+ARG CLAUDE_CODE_VERSION=2.1.347
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
 # Python data stack (pre-baked so no pypi access is needed at run time)
 RUN apt-get update && \
     apt-get install -y --no-install-recommends python3 python3-pip python3-venv && \

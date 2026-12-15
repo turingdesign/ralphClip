@@ -5,13 +5,29 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 # Ubuntu 24.04 ships a default 'ubuntu' user at uid 1000 — remove it so we can
 # claim 1000 for our agent user (keeps --userns keep-id mapping clean).
+#
+# Node.js is the official nodejs.org binary, pinned and hash-verified (no
+# third-party setup script piped into a shell). 22.x is the LTS line; bump the
+# version and BOTH sha256 values together (nodejs.org/dist/vX/SHASUMS256.txt).
+ARG NODE_VERSION=22.24.0
+ARG NODE_SHA256_X64=041b90ba23e6cdf953295aa9eb437e4eba1e161eb492d52b63c1860ae428a463
+ARG NODE_SHA256_ARM64=c43161714546e5d65752727747aa2cec49248b03429bc26d406a8c1b097cee85
 RUN userdel -r ubuntu 2>/dev/null || true; \
     apt-get update && \
     apt-get install -y --no-install-recommends \
         ca-certificates curl git ripgrep jq && \
-    curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && \
-    apt-get install -y --no-install-recommends nodejs && \
     apt-get clean && rm -rf /var/lib/apt/lists/* && \
+    case "$(dpkg --print-architecture)" in \
+      amd64) narch=x64;   nsha="$NODE_SHA256_X64" ;; \
+      arm64) narch=arm64; nsha="$NODE_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture" >&2; exit 1 ;; \
+    esac && \
+    curl -fsSL -o /tmp/node.tar.gz \
+      "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${narch}.tar.gz" && \
+    echo "${nsha}  /tmp/node.tar.gz" | sha256sum -c - && \
+    tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1 --no-same-owner && \
+    rm -f /tmp/node.tar.gz /usr/local/CHANGELOG.md /usr/local/LICENSE /usr/local/README.md && \
+    node --version && npm --version && \
     useradd -m -u 1000 -s /bin/bash agent
 
 COPY agent-entry /usr/local/bin/agent-entry

@@ -88,7 +88,7 @@ not executed.** Before first real use: `sandbox/setup-sandbox.sh` →
 
 ## Known TODOs (marked in-file)
 
-- Mistral Vibe and Grok Build install lines in their Containerfiles.
+- Grok Build install line in its Containerfile (Mistral Vibe is now wired up; see below).
 - Grok Build `--model` flag in `sandbox/images/agent-entry` unverified.
 - Grok cost rates (company.toml + runGrokApi constants) — set from current
   xAI pricing.
@@ -143,3 +143,33 @@ covered by `tests/test-regressions.sh`:
   independently and failures are listed at the end; `base` and the proxy
   image are still required.
 - Tests set `USER` when it is missing (Fossil refuses to run without one).
+
+## Pricing, pins and Mistral
+
+- **Spend was never recorded on a fresh install.** `fossil wiki commit` only
+  updates an existing page, so `setup.sh` never created the Budget or
+  GovernanceLog pages and every later write to them failed silently. Page
+  writes now fall back to `fossil wiki create` (`lib/fossil.rex`, `setup.sh`,
+  `setup-wiki.sh`).
+- **One rate table for budgets and traces.** Budget accounting used numbers
+  hard-coded in `adapters.rex`; `[cost_per_million_tokens]` in company.toml
+  only fed the trace report, and its overrides were never read (an off-by-one
+  in the key match). Both now use the same table and lookup (model name,
+  runtime variant, runtime). Each run records where its cost came from:
+  `reported`, `tokens`, `estimated` or `unpriced`; `--preflight` warns about
+  agents whose spend cannot be priced.
+- **Claude cost is real.** The adapter looked for a cost line the CLI does not
+  print, so Claude spend recorded as $0. `agent-entry` now runs Claude Code
+  with JSON output and passes on its own cost and token counts.
+- **Mistral Vibe is wired up.** `Containerfile.mistral` installs the pinned,
+  hash-verified v3.2.3 wheel; `agent-entry` passes `--prompt-file`,
+  `--max-turns`, `--max-price`, `--model`, `--auto-approve`, `--trust` and
+  reports cost from Vibe's `export.json`. The agent's `model` is now passed
+  to Vibe (it was ignored). Flags were read from the v3.2.3 source; the image
+  build and a live run have not been exercised.
+- **Pins.** Claude Code 2.1.347, Gemini CLI 0.73.0, Ollama 0.40.22, and
+  Node.js 22.24.0 installed from nodejs.org with a sha256 check (replacing the
+  NodeSource setup script piped into a shell, which also installed the
+  end-of-life Node 20). These are the current releases, pinned but not yet
+  exercised in a live run. The Grok Build CLI installer remains unpinned;
+  that lane is marked experimental.

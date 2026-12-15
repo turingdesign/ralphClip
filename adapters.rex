@@ -53,8 +53,10 @@
 /*--------------------------------------------------------------------*/
 ::METHOD init
    EXPOSE runtime model workingDir scriptPath ticketId skipPermissions -
-          agentName sandboxProfile sandboxImage knobs errFile secretName
+          agentName sandboxProfile sandboxImage knobs errFile secretName -
+          costSource
    USE ARG runtime, model, workingDir
+   costSource = ''
    secretName = ''
    knobs = .Directory~new
    errFile = ''
@@ -184,6 +186,7 @@
    res['complete']      = 0
    res['inflight']      = 0
    res['cost']          = 0
+   res['cost_source']   = ''
    res['diagnostics']   = ''
    RETURN res
 
@@ -253,11 +256,9 @@
 
    res = self~dispatchSandboxed('claude', tmpFile, 1800)
 
-   /* Claude reports cost and tokens in its output */
-   res['cost']      = self~parseCostFromOutput(res['output'], 'cost: $')
-   res['token_in']  = self~parseIntFromOutput(res['output'], 'Input tokens:')
-   res['token_out'] = self~parseIntFromOutput(res['output'], 'Output tokens:')
-   RETURN res
+   /* agent-entry runs Claude Code with JSON output and appends a       */
+   /* RALPHCLIP_USAGE line carrying the CLI's own cost and token counts. */
+   RETURN self~applyUsage(res, 'claude', prompt)
 
 
 /*--------------------------------------------------------------------*/
@@ -271,17 +272,15 @@
 
    tmpFile = self~writeTempPrompt(prompt)
 
+   self~setKnob('RC_MODEL', model)
    self~setKnob('RC_MAX_TURNS', '50')
    self~setKnob('RC_MAX_PRICE', '0.50')
 
    res = self~dispatchSandboxed('mistral', tmpFile, 1800)
 
-   res['cost'] = self~parseCostFromOutput(res['output'], 'Total cost: $')
-   IF res['cost'] = 0 THEN
-      res['cost'] = self~parseCostFromOutput(res['output'], 'cost: $')
-   res['token_in']  = self~parseIntFromOutput(res['output'], 'Input tokens:')
-   res['token_out'] = self~parseIntFromOutput(res['output'], 'Output tokens:')
-   RETURN res
+   /* agent-entry appends a RALPHCLIP_USAGE line built from Vibe's own  */
+   /* export.json (cost and tokens, subagents included).                */
+   RETURN self~applyUsage(res, 'mistral', prompt)
 
 
 /*--------------------------------------------------------------------*/
@@ -301,12 +300,8 @@
 
    res = self~dispatchSandboxed('gemini', tmpFile, 1800)
 
-   /* Gemini doesn't report tokens — estimate from word count */
-   words = WORDS(res['output'])
-   res['token_out'] = TRUNC(words * 1.3)
-   res['token_in']  = 0
-   res['cost'] = self~estimateTokenCost(res['output'], 0.000000075)
-   RETURN res
+   /* No machine-readable usage from this CLI: tokens are estimated.    */
+   RETURN self~applyUsage(res, 'gemini', prompt)
 
 
 /*--------------------------------------------------------------------*/
@@ -364,12 +359,9 @@
    IF \DATATYPE(tokenOut, 'W') THEN tokenOut = 0
    IF \DATATYPE(tokenIn, 'W') THEN tokenIn = 0
 
-   SELECT
-      WHEN POS('mini', model) > 0 THEN
-         cost = FORMAT(tokenIn * 0.000000045 + tokenOut * 0.00000015,, 6)
-      OTHERWISE
-         cost = FORMAT(tokenIn * 0.0000005 + tokenOut * 0.0000009,, 6)
-   END
+   /* Real token counts priced from the cost table (trinity-mini /      */
+   /* trinity-large by default, or a rate keyed by the model name).     */
+   cost = self~priceTokens('trinity', tokenIn, tokenOut)
 
    apiError = self~extractJsonField(rawOutput, 'error')
 
@@ -398,6 +390,7 @@
 
    res['diagnostics'] = diag
    res['cost'] = cost
+   res['cost_source'] = self~lastCostSource()
    CALL SysFileDelete tmpFile
    RETURN res
 
@@ -421,13 +414,8 @@
 
    res = self~dispatchSandboxed('grok', tmpFile, 1800)
 
-   /* Grok Build doesn't emit a machine-readable cost line, so estimate */
-   /* from output volume (same approach as the Gemini adapter).         */
-   words = WORDS(res['output'])
-   res['token_out'] = TRUNC(words * 1.3)
-   res['token_in']  = 0
-   res['cost'] = self~estimateTokenCost(res['output'], 0.000015)
-   RETURN res
+   /* No machine-readable usage from this CLI: tokens are estimated.    */
+   RETURN self~applyUsage(res, 'grok', prompt)
 
 
 /*--------------------------------------------------------------------*/
@@ -466,15 +454,10 @@
    IF \DATATYPE(tokenOut, 'W') THEN tokenOut = 0
    IF \DATATYPE(tokenIn, 'W') THEN tokenIn = 0
 
-   /* Cost ESTIMATE — verify against current xAI pricing and adjust.    */
-   /* Defaults below assume ~$3 / $15 per 1M input/output tokens; any   */
-   /* '-fast'/'mini' variant is billed lower.                           */
-   SELECT
-      WHEN POS('fast', model) > 0 | POS('mini', model) > 0 THEN
-         cost = FORMAT(tokenIn * 0.0000002 + tokenOut * 0.0000005,, 6)
-      OTHERWISE
-         cost = FORMAT(tokenIn * 0.000003 + tokenOut * 0.000015,, 6)
-   END
+   /* Real token counts priced from the cost table (grok-api, or        */
+   /* grok-api-fast for '-fast'/'mini' models, or a rate keyed by the   */
+   /* model name).                                                      */
+   cost = self~priceTokens('grok-api', tokenIn, tokenOut)
 
    apiError = self~extractJsonField(rawOutput, 'error')
 
@@ -503,6 +486,7 @@
 
    res['diagnostics'] = diag
    res['cost'] = cost
+   res['cost_source'] = self~lastCostSource()
    CALL SysFileDelete tmpFile
    RETURN res
 
@@ -553,17 +537,12 @@
    IF \DATATYPE(tokenOut, 'W') THEN tokenOut = 0
    IF \DATATYPE(tokenIn, 'W') THEN tokenIn = 0
 
-   /* Cost from visible in/out tokens only. fugu-ultra launch pricing   */
-   /* (June 2026): $5 / $30 per 1M in/out at standard context — verify  */
-   /* against the Sakana console before trusting budgets. Standard      */
-   /* 'fugu' per-token rates were not verifiable at authoring time, so  */
-   /* it deliberately prices at 0 here — set                            */
-   /* [cost_per_million_tokens.fugu] in company.toml once confirmed.    */
-   /* Either way this EXCLUDES orchestration tokens (see caveat above). */
-   IF POS('ultra', model) > 0 THEN
-      cost = FORMAT(tokenIn * 0.000005 + tokenOut * 0.00003,, 6)
-   ELSE
-      cost = 0
+   /* Visible in/out tokens priced from the cost table. Standard 'fugu' */
+   /* has no default rate (unverifiable at authoring time): until       */
+   /* [cost_per_million_tokens.fugu] is set in company.toml its spend   */
+   /* records as $0 and is flagged unpriced. Either way this EXCLUDES   */
+   /* orchestration tokens (see caveat above).                          */
+   cost = self~priceTokens('fugu', tokenIn, tokenOut)
 
    apiError = self~extractJsonField(rawOutput, 'error')
 
@@ -592,6 +571,7 @@
 
    res['diagnostics'] = diag
    res['cost'] = cost
+   res['cost_source'] = self~lastCostSource()
    CALL SysFileDelete tmpFile
    RETURN res
 
@@ -628,11 +608,14 @@
    IF isLocal THEN res = self~dispatchSandboxed('zerostack-local', tmpFile, 2100)
    ELSE res = self~dispatchSandboxed('zerostack', tmpFile, 1800)
 
-   words = WORDS(res['output'])
-   res['token_out'] = TRUNC(words * 1.3)
-   res['token_in']  = 0
-   IF isLocal THEN res['cost'] = 0
-   ELSE res['cost'] = self~estimateTokenCost(res['output'], 0.000002)
+   /* The CLI prints no usage in -p mode: tokens are estimated. The     */
+   /* local lane is genuinely free whatever the table says.             */
+   IF isLocal THEN res = self~applyUsage(res, 'zerostack-local', prompt)
+   ELSE res = self~applyUsage(res, 'zerostack', prompt)
+   IF isLocal THEN DO
+      res['cost'] = 0
+      res['cost_source'] = 'free'
+   END
    RETURN res
 
 
@@ -1017,36 +1000,98 @@
    END
    RETURN s
 
-::METHOD parseCostFromOutput PRIVATE
-   USE ARG output, marker
-   costPos = LASTPOS(marker, output)
-   IF costPos = 0 THEN RETURN 0
-   chunk = SUBSTR(output, costPos + LENGTH(marker))
-   PARSE VAR chunk cost .
-   cleanCost = ''
-   DO i = 1 TO LENGTH(cost)
-      c = SUBSTR(cost, i, 1)
-      IF DATATYPE(c, 'N') | c = '.' THEN cleanCost = cleanCost || c
-      ELSE LEAVE
+/*--------------------------------------------------------------------*/
+/* priceTokens — USD for a token count, from the shared cost table      */
+/* (orchestrate.rex registers it; rates are per million tokens, looked  */
+/* up by .TraceWriter~ratesFor: model, variant, runtime, alias).        */
+/* Remembers how the figure was obtained for lastCostSource:            */
+/*   'tokens'   — priced from a configured/default rate                 */
+/*   'unpriced' — no rate (or 0/0) for this runtime/model: returns 0    */
+/*--------------------------------------------------------------------*/
+::METHOD priceTokens PRIVATE
+   EXPOSE model costSource
+   USE ARG rt, tokenIn, tokenOut
+   costSource = 'unpriced'
+   IF \DATATYPE(tokenIn, 'N') THEN tokenIn = 0
+   IF \DATATYPE(tokenOut, 'N') THEN tokenOut = 0
+
+   table = .environment~at('RALPHCLIP.COSTTABLE')
+   IF table = .nil THEN DO
+      tw = .environment~at('TRACEWRITER')
+      IF tw \= .nil THEN table = tw~buildCostTable(.nil)
    END
-   IF DATATYPE(cleanCost, 'N') THEN RETURN cleanCost
-   RETURN 0
+   IF table = .nil THEN RETURN 0
+   rates = .environment~at('TRACEWRITER')~ratesFor(table, rt, model)
+   IF rates = .nil THEN RETURN 0
 
-::METHOD parseIntFromOutput PRIVATE
-   USE ARG output, marker
-   pos = POS(marker, output)
-   IF pos = 0 THEN RETURN 0
-   chunk = SUBSTR(output, pos + LENGTH(marker))
-   PARSE VAR chunk val .
-   val = STRIP(val)
-   IF DATATYPE(val, 'W') THEN RETURN val
-   RETURN 0
+   inRate = 0; outRate = 0
+   IF rates~hasIndex('input')  THEN inRate  = rates['input']
+   IF rates~hasIndex('output') THEN outRate = rates['output']
+   IF \DATATYPE(inRate, 'N') THEN inRate = 0
+   IF \DATATYPE(outRate, 'N') THEN outRate = 0
+   IF inRate = 0 & outRate = 0 THEN RETURN 0
 
-::METHOD estimateTokenCost PRIVATE
-   USE ARG output, costPerToken
-   words = WORDS(output)
-   tokens = TRUNC(words * 1.3)
-   RETURN FORMAT(tokens * costPerToken,, 6)
+   costSource = 'tokens'
+   RETURN FORMAT((tokenIn * inRate + tokenOut * outRate) / 1000000,, 6)
+
+::METHOD lastCostSource PRIVATE
+   EXPOSE costSource
+   RETURN costSource
+
+/*--------------------------------------------------------------------*/
+/* applyUsage — fill cost / token_in / token_out / cost_source on the   */
+/* result of a CLI dispatch, in order of trust:                         */
+/*   1. a RALPHCLIP_USAGE line appended by agent-entry                  */
+/*        RALPHCLIP_USAGE: cost_usd=N input_tokens=N output_tokens=N    */
+/*      cost_usd is the CLI's own figure      -> cost_source 'reported' */
+/*      tokens only                           -> priced, 'tokens'       */
+/*   2. nothing machine-readable: tokens estimated from the prompt and  */
+/*      output word counts and priced         -> 'estimated'            */
+/*      (an UNDERCOUNT for agentic runs: tool-call turns are invisible) */
+/* No rate for the runtime/model              -> cost 0, 'unpriced'.    */
+/* The usage line is removed from the output.                           */
+/*--------------------------------------------------------------------*/
+::METHOD applyUsage PRIVATE
+   EXPOSE costSource
+   USE ARG res, rt, prompt
+
+   output = res['output']
+   marker = 'RALPHCLIP_USAGE:'
+   reported = ''; tokIn = ''; tokOut = ''
+   p = LASTPOS(marker, output)
+   IF p > 0 THEN DO
+      lineEnd = POS('0a'x, output, p)
+      IF lineEnd = 0 THEN lineEnd = LENGTH(output) + 1
+      fields = SUBSTR(output, p + LENGTH(marker), lineEnd - p - LENGTH(marker))
+      DO i = 1 TO WORDS(fields)
+         PARSE VALUE WORD(fields, i) WITH k '=' v
+         IF \DATATYPE(v, 'N') THEN ITERATE
+         IF k = 'cost_usd' THEN reported = v
+         ELSE IF k = 'input_tokens' THEN tokIn = v
+         ELSE IF k = 'output_tokens' THEN tokOut = v
+      END
+      output = LEFT(output, p - 1) || SUBSTR(output, MIN(lineEnd + 1, LENGTH(output) + 1))
+      res['output'] = output
+   END
+
+   estimated = 0
+   IF tokIn = '' | tokOut = '' THEN DO
+      estimated = 1
+      IF tokIn = ''  THEN tokIn  = TRUNC(WORDS(prompt) * 1.3)
+      IF tokOut = '' THEN tokOut = TRUNC(WORDS(output) * 1.3)
+   END
+   res['token_in']  = TRUNC(tokIn)
+   res['token_out'] = TRUNC(tokOut)
+
+   IF reported \= '' THEN DO
+      res['cost'] = FORMAT(reported,, 6)
+      res['cost_source'] = 'reported'
+      RETURN res
+   END
+   res['cost'] = self~priceTokens(rt, tokIn, tokOut)
+   res['cost_source'] = costSource
+   IF costSource = 'tokens' & estimated THEN res['cost_source'] = 'estimated'
+   RETURN res
 
 ::METHOD firstErrorLine PRIVATE
    USE ARG output

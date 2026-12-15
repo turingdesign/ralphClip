@@ -261,27 +261,36 @@ chmod +x scripts/*.sh
 # Seed wiki pages
 echo "Seeding wiki pages..."
 
+# "fossil wiki commit" only updates an existing page; a new page needs
+# "fossil wiki create". Try the update first, then create.
+wiki_put() {
+  local page="$1" body
+  body="$(cat)"
+  printf '%s\n' "$body" | fossil wiki commit "$page" 2>/dev/null || \
+    printf '%s\n' "$body" | fossil wiki create "$page"
+}
+
 echo "cap: $BUDGET
 spent: 0.00
 
 # Per-project spend
-$PROJECT_CODE: 0.00" | fossil wiki commit "Budget"
+$PROJECT_CODE: 0.00" | wiki_put "Budget"
 
-echo "# Governance Log" | fossil wiki commit "GovernanceLog"
+echo "# Governance Log" | wiki_put "GovernanceLog"
 
 echo "# $COMPANY_NAME — Org Chart
 
 Board (Human Operator)
-  └── CTO" | fossil wiki commit "OrgChart"
+  └── CTO" | wiki_put "OrgChart"
 
-echo "No learnings yet." | fossil wiki commit "AgentLearnings/cto"
+echo "No learnings yet." | wiki_put "AgentLearnings/cto"
 
 echo "Project: $PROJECT_CODE
-Goal: $PROJECT_GOAL" | fossil wiki commit "Projects/${PROJECT_CODE}/Context"
+Goal: $PROJECT_GOAL" | wiki_put "Projects/${PROJECT_CODE}/Context"
 
 echo "# G001
 
-$PROJECT_GOAL" | fossil wiki commit "Goals/G001"
+$PROJECT_GOAL" | wiki_put "Goals/G001"
 
 # Create the first epic
 echo "Creating first epic ticket..."

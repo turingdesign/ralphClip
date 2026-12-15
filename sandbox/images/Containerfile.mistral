@@ -1,8 +1,27 @@
-# Containerfile.mistral — Mistral "Vibe" runtime.
+# Containerfile.mistral — Mistral Vibe runtime (pypi.org/project/mistral-vibe).
 # Build:  podman build -t ralphclip-agent:mistral -f Containerfile.mistral .
+#
+# Pinned to v3.2.3: the x86_64 manylinux wheel is fetched by URL and
+# hash-verified before install (its Python dependencies are exact-pinned by
+# the package itself). Bump the version, URL and sha256 together when
+# upgrading, and re-check the flags agent-entry passes (vibe --help).
+# Installed system-wide as root so it is not hidden by the tmpfs the launcher
+# mounts over /home/agent. Needs Python >= 3.12 (Ubuntu 24.04 ships 3.12).
+#
+# STATUS: flags and the export.json usage report were read from the v3.2.3
+# source; the image build and a live run have NOT been exercised yet.
 FROM ralphclip-agent:base
 USER root
-# TODO: replace with the real install for your Mistral Vibe CLI and PIN the version.
-# RUN curl -fsSL https://<vibe-install-url> | bash -s -- --version X.Y.Z
-RUN echo "TODO: install the Mistral Vibe CLI in this image" >&2 && exit 1
+ARG VIBE_VERSION=3.2.3
+ARG VIBE_WHEEL_URL=https://files.pythonhosted.org/packages/59/b1/1ab4d0eca6e0a3a09469e49583ff033f18ca4f5de37fe5fe7234f3286aec/mistral_vibe-3.2.3-cp312-abi3-manylinux_2_28_x86_64.whl
+ARG VIBE_WHEEL_SHA256=2d961ac24402d4262bbae271437d7a560d8ab5f86b9fe9405dff889e537bacad
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends python3 python3-pip && \
+    apt-get clean && rm -rf /var/lib/apt/lists/* && \
+    whl="/tmp/mistral_vibe-${VIBE_VERSION}-cp312-abi3-manylinux_2_28_x86_64.whl" && \
+    curl -fsSL -o "$whl" "$VIBE_WHEEL_URL" && \
+    echo "${VIBE_WHEEL_SHA256}  $whl" | sha256sum -c - && \
+    pip3 install --no-cache-dir --break-system-packages "$whl" && \
+    rm -f "$whl" && \
+    command -v vibe        # build fails here if the entry point is not on PATH
 USER agent

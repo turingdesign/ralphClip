@@ -4,35 +4,73 @@
 # adapters.rex sets the per-runtime knobs as environment variables and
 # sandbox-run.sh forwards them in. The prompt is mounted read-only at /prompt.
 #
-# RULE: ONLY the CLI may write to stdout, so adapters.rex's cost/JSON parsing
-# sees a clean stream. Diagnostics go to stderr.
+# RULE: stdout carries ONLY the CLI's output, plus (claude, mistral) one final
+# line this script builds from the CLI's own usage report:
+#   RALPHCLIP_USAGE: cost_usd=N input_tokens=N output_tokens=N
+# adapters.rex reads that line for budget accounting and removes it.
+# Diagnostics go to stderr.
 set -euo pipefail
 
-[[ -r /prompt ]] || { echo "agent-entry: /prompt not mounted" >&2; exit 1; }
+# RC_PROMPT_FILE exists for tests only; in the container it is always /prompt.
+PROMPT="${RC_PROMPT_FILE:-/prompt}"
+[[ -r $PROMPT ]] || { echo "agent-entry: $PROMPT not mounted" >&2; exit 1; }
 
 case "${1:-}" in
   claude)
+    # JSON output (pinned CLI, see Containerfile.claude) carries the answer in
+    # .result and the CLI's own cost and token counts. Print the answer, then
+    # the usage line. If the output is not that JSON, pass it through as-is
+    # and adapters.rex falls back to an estimate.
     skip=""
     [[ "${RC_SKIP_PERMS:-0}" == "1" ]] && skip="--dangerously-skip-permissions"
-    exec claude -p --model "${RC_MODEL:?RC_MODEL not set}" $skip < /prompt
+    set +e
+    raw="$(claude -p --model "${RC_MODEL:?RC_MODEL not set}" $skip --output-format json < "$PROMPT")"
+    rc=$?
+    set -e
+    if jq -e 'type == "object" and has("result")' >/dev/null 2>&1 <<<"$raw"; then
+      jq -r '.result // ""' <<<"$raw"
+      jq -r '"RALPHCLIP_USAGE: cost_usd=\(.total_cost_usd // "") input_tokens=\((.usage.input_tokens // 0) + (.usage.cache_creation_input_tokens // 0) + (.usage.cache_read_input_tokens // 0)) output_tokens=\(.usage.output_tokens // 0)"' <<<"$raw"
+      if [[ $rc -eq 0 && "$(jq -r '.is_error // false' <<<"$raw")" == "true" ]]; then rc=1; fi
+    else
+      printf '%s\n' "$raw"
+    fi
+    exit "$rc"
     ;;
 
   mistral)
-    # TODO: confirm your Mistral 'vibe' CLI flags.
-    exec vibe --prompt-file /prompt \
+    # Mistral Vibe, headless. Flags read from the v3.2.3 source (pinned in
+    # Containerfile.mistral): --prompt-file, --max-turns, --max-price,
+    # --model ALIAS, --auto-approve (the container is the permission
+    # boundary), --trust (trust /work for this run), and --output-dir, where
+    # Vibe writes export.json with its own cost and token usage on every exit.
+    # Exit codes: 0 finished, 1 usage/config, 2 infrastructure, 3 a limit hit.
+    exportdir="$(mktemp -d /tmp/vibe-export.XXXXXX)"
+    set -- vibe --prompt-file "$PROMPT" --output text --output-dir "$exportdir" \
+              --auto-approve --trust \
               --max-turns "${RC_MAX_TURNS:-50}" \
               --max-price "${RC_MAX_PRICE:-0.50}"
+    [ -n "${RC_MODEL:-}" ] && set -- "$@" --model "$RC_MODEL"
+    set +e
+    "$@"
+    rc=$?
+    set -e
+    if [ -r "$exportdir/export.json" ]; then
+      # run totals exclude subagents, so add theirs
+      jq -r '"RALPHCLIP_USAGE: cost_usd=\((.cost_usd // 0) + ([.subagents[]?.cost_usd // 0] | add // 0)) input_tokens=\((.usage.input_tokens // 0) + ([.subagents[]?.usage.input_tokens // 0] | add // 0)) output_tokens=\((.usage.output_tokens // 0) + ([.subagents[]?.usage.output_tokens // 0] | add // 0))"' \
+        "$exportdir/export.json" 2>/dev/null || true
+    fi
+    exit "$rc"
     ;;
 
   gemini)
-    exec gemini --yolo < /prompt
+    exec gemini --yolo < "$PROMPT"
     ;;
 
   trinity)
     # Trinity via the OpenRouter HTTP API (curl + jq, both in the base image).
     : "${OPENROUTER_API_KEY:?OPENROUTER_API_KEY not set}"
     model="${RC_MODEL:?RC_MODEL not set}"
-    body="$(jq -n --arg model "$model" --rawfile prompt /prompt \
+    body="$(jq -n --arg model "$model" --rawfile prompt "$PROMPT" \
         '{model:$model,messages:[{role:"user",content:$prompt}],max_tokens:16000}')"
     exec curl -s https://openrouter.ai/api/v1/chat/completions \
         -H "Authorization: Bearer ${OPENROUTER_API_KEY}" \
@@ -45,7 +83,7 @@ case "${1:-}" in
     # we auto-approve tool calls (-p = headless/print, --always-approve = no
     # interactive prompts). Headless auth uses XAI_API_KEY.
     : "${XAI_API_KEY:?XAI_API_KEY not set}"
-    set -- grok -p "$(cat /prompt)" --always-approve
+    set -- grok -p "$(cat "$PROMPT")" --always-approve
     [ -n "${RC_MODEL:-}" ] && set -- "$@" --model "$RC_MODEL"   # TODO: confirm Grok Build's model flag
     exec "$@"
     ;;
@@ -56,7 +94,7 @@ case "${1:-}" in
     # max_completion_tokens, so we let the API apply its default.
     : "${XAI_API_KEY:?XAI_API_KEY not set}"
     model="${RC_MODEL:-grok-4.3}"
-    body="$(jq -n --arg model "$model" --rawfile prompt /prompt \
+    body="$(jq -n --arg model "$model" --rawfile prompt "$PROMPT" \
         '{model:$model,messages:[{role:"user",content:$prompt}]}')"
     exec curl -s https://api.x.ai/v1/chat/completions \
         -H "Authorization: Bearer ${XAI_API_KEY}" \
@@ -72,7 +110,7 @@ case "${1:-}" in
     # Fugu-ultra turns can run minutes; the profile timeout is the guard.
     : "${SAKANA_API_KEY:?SAKANA_API_KEY not set}"
     model="${RC_MODEL:-fugu}"
-    body="$(jq -n --arg model "$model" --rawfile prompt /prompt \
+    body="$(jq -n --arg model "$model" --rawfile prompt "$PROMPT" \
         '{model:$model,messages:[{role:"user",content:$prompt}]}')"
     exec curl -s https://api.sakana.ai/v1/chat/completions \
         -H "Authorization: Bearer ${SAKANA_API_KEY}" \
@@ -108,11 +146,11 @@ case "${1:-}" in
       # EXPERIMENTAL: headless loop. Verified behavior: iterates to loop-max
       # regardless of task completion (no self-termination), always exits 0 —
       # so keep loop-max small; the promise in stdout is the success signal.
-      set -- "$@" --loop --loop-prompt "$(cat /prompt)" --loop-max "$RC_ZS_LOOP_MAX"
+      set -- "$@" --loop --loop-prompt "$(cat "$PROMPT")" --loop-max "$RC_ZS_LOOP_MAX"
       [ -n "${RC_ZS_LOOP_RUN:-}" ] && set -- "$@" --loop-run "$RC_ZS_LOOP_RUN"
       exec zerostack "$@"
     fi
-    exec zerostack "$@" "$(cat /prompt)"
+    exec zerostack "$@" "$(cat "$PROMPT")"
     ;;
 
   *) echo "agent-entry: unknown runtime '${1:-}'" >&2; exit 1 ;;
